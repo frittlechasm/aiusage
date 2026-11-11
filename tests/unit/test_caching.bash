@@ -113,7 +113,65 @@ found=$(
 )
 assert_contains "$found" "AIAssistantQuotaManager2.xml" "jetbrains_quota: finds quota file under fake HOME"
 
-rm -rf "$fake_home"
+# The newest file wins across both roots, including the macOS root with spaces.
+mac_xml="$fake_home/Library/Application Support/JetBrains/IntelliJ IDEA/options/AIAssistantQuotaManager2.xml"
+mkdir -p "$(dirname "$mac_xml")"
+printf 'x' >"$mac_xml"
+touch -t 202001010000 "$quota_xml"
+touch -t 202501010000 "$mac_xml"
+found=$(
+  set -e
+  unset XDG_CONFIG_HOME
+  HOME="$fake_home" find_jetbrains_quota_file
+)
+assert_eq "$mac_xml" "$found" "jetbrains_quota: newest file wins across roots"
+
+touch -t 202601010000 "$quota_xml"
+found=$(
+  set -e
+  unset XDG_CONFIG_HOME
+  HOME="$fake_home" find_jetbrains_quota_file
+)
+assert_eq "$quota_xml" "$found" "jetbrains_quota: newest file wins regardless of root order"
+
+# Only <root>/<IDE>/options/ is searched, not deeper trees such as plugins/.
+plugin_xml="$fake_home/.config/JetBrains/proj/plugins/x/options/AIAssistantQuotaManager2.xml"
+mkdir -p "$(dirname "$plugin_xml")"
+printf 'x' >"$plugin_xml"
+touch -t 202701010000 "$plugin_xml"
+found=$(
+  set -e
+  unset XDG_CONFIG_HOME
+  HOME="$fake_home" find_jetbrains_quota_file
+)
+assert_eq "$quota_xml" "$found" "jetbrains_quota: ignores deeper copies"
+
+# A newer symlink to an older file must not outrank a regular file.
+stale_xml="$fake_home/stale.xml"
+link_xml="$fake_home/.config/JetBrains/linked/options/AIAssistantQuotaManager2.xml"
+mkdir -p "$(dirname "$link_xml")"
+printf 'x' >"$stale_xml"
+touch -t 201901010000 "$stale_xml"
+ln -s "$stale_xml" "$link_xml"
+touch -h -t 202801010000 "$link_xml"
+found=$(
+  set -e
+  unset XDG_CONFIG_HOME
+  HOME="$fake_home" find_jetbrains_quota_file
+)
+assert_eq "$quota_xml" "$found" "jetbrains_quota: ignores symlinked quota files"
+
+empty_home=$(mktemp -d)
+found=$(
+  set -euo pipefail
+  unset XDG_CONFIG_HOME
+  HOME="$empty_home" find_jetbrains_quota_file
+)
+rc=$?
+assert_eq "0" "$rc" "jetbrains_quota: missing roots succeed under strict mode"
+assert_eq "" "$found" "jetbrains_quota: missing roots → empty"
+
+rm -rf "$fake_home" "$empty_home"
 
 # ── _cursor_cookie_firefox: WAL-aware snapshot ────────────
 

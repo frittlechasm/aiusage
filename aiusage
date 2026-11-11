@@ -520,19 +520,21 @@ file_mtime() {
 }
 
 find_jetbrains_quota_file() {
-  local roots=()
-  [[ -d "$HOME/Library/Application Support/JetBrains" ]] && roots+=("$HOME/Library/Application Support/JetBrains")
-  [[ -d "${XDG_CONFIG_HOME:-$HOME/.config}/JetBrains" ]] && roots+=("${XDG_CONFIG_HOME:-$HOME/.config}/JetBrains")
-  (( ${#roots[@]} == 0 )) && return 0
-
-  local file newest_file="" newest_mtime=0 mtime
-  while IFS= read -r file; do
-    mtime=$(file_mtime "$file")
-    if ((mtime > newest_mtime)); then
-      newest_mtime="$mtime"
-      newest_file="$file"
-    fi
-  done < <(find "${roots[@]}" -path "*/options/AIAssistantQuotaManager2.xml" -type f 2>/dev/null)
+  local root file newest_file="" newest_mtime=0 mtime
+  for root in "$HOME/Library/Application Support/JetBrains" "${XDG_CONFIG_HOME:-$HOME/.config}/JetBrains"; do
+    # Each IDE keeps the file at <root>/<IDE><version>/options/; globbing that
+    # one level avoids walking the large plugins/ trees. An unmatched glob stays
+    # literal, so -f skips missing roots and IDE dirs without the file.
+    # Skip a symlinked file: file_mtime would rank it by the link's own mtime.
+    for file in "$root"/*/options/AIAssistantQuotaManager2.xml; do
+      [[ -f "$file" && ! -L "$file" ]] || continue
+      mtime=$(file_mtime "$file")
+      if ((mtime > newest_mtime)); then
+        newest_mtime="$mtime"
+        newest_file="$file"
+      fi
+    done
+  done
 
   printf "%s" "$newest_file"
 }
