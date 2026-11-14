@@ -194,7 +194,7 @@ update_aiusage() {
     return 1
   fi
 
-  if ! metadata=$(curl -fsSL "$UPDATE_RELEASE_API_URL"); then
+  if ! metadata=$(curl -q -fsSL "$UPDATE_RELEASE_API_URL"); then
     printf "aiusage update: could not check the latest release\n" >&2
     return 1
   fi
@@ -219,7 +219,7 @@ update_aiusage() {
     return 1
   }
   download_url="$UPDATE_RAW_BASE_URL/$tag/aiusage"
-  if ! curl -fsSL "$download_url" -o "$tmp"; then
+  if ! curl -q -fsSL "$download_url" -o "$tmp"; then
     rm -f "$tmp"
     printf "aiusage update: could not download %s\n" "$tag" >&2
     return 1
@@ -336,11 +336,20 @@ macos_keychain_read() {
 }
 
 macos_keychain_write() {
-  local service="$1" value="$2"
+  local service="$1" value="$2" arg command_line='add-generic-password -U'
+  local LC_ALL=C
   command -v security >/dev/null 2>&1 || return 1
-  # Keep the default keychain access controls so future reads still require
-  # the user's normal approval policy. -U updates the existing item in place.
-  security add-generic-password -s "$service" -a "$USER" -w "$value" -U 2>/dev/null
+  # Keep security as the creator/reader so existing Keychain trust is retained.
+  # Its command interpreter accepts quoted arguments on stdin, without argv
+  # exposure. A line must fit its 4096-byte buffer, including the newline/NUL.
+  for arg in -s "$service" -a "$USER" -w "$value"; do
+    [[ "$arg" != *$'\n'* && "$arg" != *$'\r'* ]] || return 1
+    arg="${arg//\\/\\\\}"
+    arg="${arg//\"/\\\"}"
+    command_line="$command_line \"$arg\""
+  done
+  ((${#command_line} < 4095)) || return 1
+  printf '%s\n' "$command_line" | security -i >/dev/null 2>&1
 }
 
 macos_keychain_clear() {
@@ -411,7 +420,7 @@ http_json() {
       if [[ -n "$body" ]]; then
         curl_config_option data-raw "$body"
       fi
-    } | curl -s --max-time 10 -w "%{http_code}" --config - -o "$tmp_body" "$url" 2>/dev/null
+    } | curl -q -s --max-time 10 -w "%{http_code}" --config - -o "$tmp_body" "$url" 2>/dev/null
   ); then
     status="000"
   fi
@@ -1266,7 +1275,7 @@ _cursor_has_browser() {
   ((has_firefox)) && return 0
   ((has_chromium)) || return 1
   command -v python3 >/dev/null 2>&1 || return 1
-  command -v openssl >/dev/null 2>&1
+  [[ "$OSTYPE" == darwin* ]] || command -v openssl >/dev/null 2>&1
 }
 
 # Extract WorkosCursorSessionToken from Firefox cookies.sqlite (unencrypted)
@@ -1367,18 +1376,47 @@ def decrypt(enc_hex, key_service):
             LOCKED = True
             return None
         key = hashlib.pbkdf2_hmac('sha1', b'peanuts', b'saltysalt', 1, dklen=16)
-    iv = b' ' * 16
-    result = subprocess.run(
-        ['openssl', 'enc', '-aes-128-cbc', '-d', '-nosalt',
-         '-K', key.hex(), '-iv', iv.hex()],
-        input=ciphertext, capture_output=True)
-    if result.returncode != 0:
+    if not ciphertext or len(ciphertext) % 16:
         return None
+    iv = b' ' * 16
+    if os_name == 'Darwin':
+        # CommonCrypto keeps the Keychain-derived key in memory. The enc CLI's
+        # password KDF cannot represent Chromium's nine-byte salt on older macOS.
+        import ctypes as c
+        crypto = c.CDLL('/usr/lib/libSystem.B.dylib')
+        crypto.CCCrypt.argtypes = [c.c_uint32, c.c_uint32, c.c_uint32, c.c_void_p,
+                                  c.c_size_t, c.c_void_p, c.c_void_p, c.c_size_t,
+                                  c.c_void_p, c.c_size_t, c.POINTER(c.c_size_t)]
+        crypto.CCCrypt.restype = c.c_int
+        output = c.create_string_buffer(len(ciphertext) + 16)
+        size = c.c_size_t()
+        # kCCDecrypt=1, kCCAlgorithmAES=0, kCCOptionPKCS7Padding=1 (CBC).
+        if crypto.CCCrypt(1, 0, 1, key, len(key), iv, ciphertext, len(ciphertext),
+                          output, len(output), c.byref(size)) != 0:
+            return None
+        plaintext = output.raw[:size.value]
+        # Some CommonCrypto versions accept malformed PKCS7 padding. Require
+        # native padded re-encryption to reproduce the entire ciphertext.
+        check = c.create_string_buffer(len(plaintext) + 16)
+        if crypto.CCCrypt(0, 0, 1, key, len(key), iv, plaintext, len(plaintext),
+                          check, len(check), c.byref(size)) != 0:
+            return None
+        if check.raw[:size.value] != ciphertext:
+            return None
+    else:
+        # Linux v10 uses the public constant "peanuts", not a user secret.
+        result = subprocess.run(
+            ['openssl', 'enc', '-aes-128-cbc', '-d', '-nosalt',
+             '-K', key.hex(), '-iv', iv.hex()],
+            input=ciphertext, capture_output=True)
+        if result.returncode != 0:
+            return None
+        plaintext = result.stdout
     # Some Chromium builds (e.g. ungoogled-chromium / Helium) prepend 32 random
     # bytes to the plaintext before encryption; try offset 0 first, then 32.
     for offset in (0, 32):
         try:
-            val = result.stdout[offset:].decode('utf-8')
+            val = plaintext[offset:].decode('utf-8')
             if val:
                 return val
         except (UnicodeDecodeError, ValueError):

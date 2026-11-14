@@ -2,7 +2,8 @@
 
 # aiusage
 
-[![License](https://img.shields.io/badge/license-MIT-111111?style=flat-square)](./LICENSE) [![GitHub](https://img.shields.io/badge/github-frittlechasm%2Faiusage-111111?style=flat-square&logo=github)](https://github.com/frittlechasm/aiusage)
+[![License](https://img.shields.io/badge/license-MIT-111111?style=flat-square)](./LICENSE)
+[![GitHub](https://img.shields.io/badge/github-frittlechasm%2Faiusage-111111?style=flat-square&logo=github)](https://github.com/frittlechasm/aiusage)
 
 <img src="./img.png" alt="aiusage CLI output" width="1000" />
 
@@ -15,7 +16,7 @@ _AI subscription usage in your terminal._
 macOS, Linux, WSL:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.sh | sh
+curl -q -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.sh | sh
 ```
 
 Windows PowerShell:
@@ -26,13 +27,14 @@ irm https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.ps1 | ie
 
 - Requires `bash`, `curl`, `jq`.
 - Cursor's optional automatic browser-cookie lookup also requires `sqlite3`.
-- Chromium-based browsers additionally require `python3` and `openssl`.
+- Chromium-based browsers additionally require `python3`; Linux also requires `openssl`.
+  macOS uses its built-in CommonCrypto API for decryption, keeping the browser key out of process arguments.
 - Set `CURSOR_COOKIE` to skip browser lookup and these optional dependencies.
 
 By default this installs to `~/.local/bin` on macOS/Linux/WSL and `%LOCALAPPDATA%\Programs\aiusage\bin` on Windows. To choose a directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.sh | sh -s -- --dir "$HOME/bin"
+curl -q -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.sh | sh -s -- --dir "$HOME/bin"
 ```
 
 ## Usage
@@ -47,14 +49,17 @@ curl -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.s
 ./aiusage update                  # update to the latest GitHub release
 ```
 
-`aiusage update` checks the latest GitHub release, validates the downloaded script, and atomically replaces the installed script. The install directory must be writable by the current user.
+`aiusage update` checks the latest GitHub release, validates the downloaded script, and atomically replaces the installed script. The install directory must
+be writable by the current user.
 
 ## How it works
 
 - Single self-contained bash script — no build step, no daemon, no framework.
 - Reads local auth or quota state already present on your machine, then calls provider usage endpoints.
-- On macOS, Claude credentials are read from Keychain first, falling back to `~/.claude/.credentials.json` when no token can be read. Linux uses the credentials file.
-- Local sources include `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.local/share/opencode/auth.json`, `~/.grok/auth.json`, Claude credentials, browser cookies for Cursor, and JetBrains quota files.
+- On macOS, Claude credentials are read from Keychain first, falling back to `~/.claude/.credentials.json` when no token can be read. Linux uses the
+credentials file.
+- Local sources include `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.local/share/opencode/auth.json`, `~/.grok/auth.json`, Claude credentials,
+browser cookies for Cursor, and JetBrains quota files.
 - If auth is missing, expired, or the upstream endpoint changed, that provider is shown as unavailable or returns an error line.
 
 ## Provider notes
@@ -74,13 +79,15 @@ curl -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.s
 - Cursor session lookup is automatic from Firefox, Chrome, Arc, Brave, Edge, or Helium.
 - Copilot uses AI Credits for current plans and retains premium-request tracking for legacy annual plans.
 - Copilot plans with unlimited or org-managed quotas may show only the plan name instead of bars.
-- The Grok CLI session lasts about 6 hours and refreshes only while `grok` runs. After an idle period, run `grok` once to refresh it. `XAI_API_KEY` cannot read subscription usage.
+- The Grok CLI session lasts about 6 hours and refreshes only while `grok` runs. After an idle period, run `grok` once to refresh it. `XAI_API_KEY` cannot
+read subscription usage.
 - Provider endpoints and response shapes can change over time.
 
 ## Adding providers
 
 1. Verify the local auth source and a stable usage endpoint, then add `fetch_<provider>()` with logged-out, expired-session, and network-error handling.
-2. Add its identifier to `ALL_PROVIDERS` and update `provider_label()`, `provider_fetch_fn()`, `provider_is_known()`, `provider_available()`, and `provider_unavailable_message()`.
+2. Add its identifier to `ALL_PROVIDERS` and update `provider_label()`, `provider_fetch_fn()`, `provider_is_known()`, `provider_available()`, and
+`provider_unavailable_message()`.
 3. Dispatch and argument validation use this registry.
 4. Add mocks in `tests/helpers/mock_setup.bash` and provider cases in `tests/integration/test_providers.bash`, then update the provider notes above.
 
@@ -95,9 +102,13 @@ Tests live in `tests/`. Run `./tests/run_tests` after every change.
 > **Security** — treat this as a local utility with access to existing auth state.
 >
 > - This script reads local auth files, local quota files, and in Cursor's case browser cookie stores. Run it only on machines you trust.
-> - On macOS, extracted Cursor and Copilot credentials are cached in the login Keychain. On Linux, they are cached in `~/.cache/aiusage/` with `0600` permissions.
+> - On macOS, extracted Cursor and Copilot credentials are cached in the login Keychain through `security` commands on stdin.
+>   Normal Keychain approval rules still apply. Oversized or multiline values skip this optional cache.
+>   On Linux, they are cached in `~/.cache/aiusage/` with `0600` permissions.
 > - If you set `CURSOR_COOKIE`, `COPILOT_GITHUB_TOKEN`, `OPENCODE_GO_API_KEY`, or `OPENCODE_API_KEY` manually, avoid leaving them in shell history or dotfiles.
 > - Requests pass headers and bodies through curl configuration on stdin. Credentials stay out of process arguments and config files.
+> - Provider requests, installer downloads, and self-updates ignore default curl configuration files such as `.curlrc`.
+> - Install-directory paths are written to shell profiles as literal values. Control characters are rejected.
 > - Do not commit token files, copied cookies, or cache files.
 > - Because this is a plain Bash script, you can audit exactly what it reads and what URLs it calls before running it.
 
