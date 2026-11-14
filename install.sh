@@ -21,15 +21,6 @@ Environment:
 EOF
 }
 
-default_install_dir() {
-  if [ -n "${AIUSAGE_INSTALL_DIR:-}" ]; then
-    printf "%s" "$AIUSAGE_INSTALL_DIR"
-    return 0
-  fi
-
-  printf "%s" "${HOME:-.}/.local/bin"
-}
-
 profile_files() {
   case "${SHELL:-}" in
     */zsh)
@@ -138,7 +129,7 @@ copy_source() {
         printf "aiusage install: curl is required to download %s\n" "$source_path" >&2
         return 1
       fi
-      curl -fsSL "$source_path" -o "$dest_path"
+      curl -q -fsSL "$source_path" -o "$dest_path"
       ;;
     *)
       if [ ! -f "$source_path" ]; then
@@ -163,25 +154,35 @@ update_path() {
     return 0
   fi
 
+  # Encode a POSIX shell literal, including embedded single quotes.
+  quoted_dir=$(printf '%s' "$install_dir" | LC_ALL=C sed "s/'/'\\\\''/g")
+  path_entry="export PATH='$quoted_dir':\"\$PATH\""
+  legacy_entry=""
+  # Recognize the old double-quoted form only when it contains no expansion.
+  case "$install_dir" in
+    *'$'* | *'`'* | *'"'* | *'\'*) ;;
+    *) legacy_entry="export PATH=\"$install_dir:\$PATH\"" ;;
+  esac
   profile_files | while IFS= read -r profile; do
     mkdir -p "$(dirname "$profile")"
     touch "$profile"
 
-    if grep -F "export PATH=\"$install_dir:\$PATH\"" "$profile" >/dev/null 2>&1; then
+    if grep -Fx "$path_entry" "$profile" >/dev/null 2>&1 ||
+      { [ -n "$legacy_entry" ] && grep -Fx "$legacy_entry" "$profile" >/dev/null 2>&1; }; then
       printf "aiusage install: %s already updates PATH\n" "$profile"
     else
       {
         printf "\n# aiusage\n"
-        printf "export PATH=\"%s:\$PATH\"\n" "$install_dir"
+        printf '%s\n' "$path_entry"
       } >>"$profile"
       printf "aiusage install: added %s to PATH in %s\n" "$install_dir" "$profile"
     fi
   done
 
-  printf "aiusage install: restart your shell or run: export PATH=\"%s:\$PATH\"\n" "$install_dir"
+  printf 'aiusage install: restart your shell or run: %s\n' "$path_entry"
 }
 
-install_dir=$(default_install_dir)
+install_dir=${AIUSAGE_INSTALL_DIR:-${HOME:-.}/.local/bin}
 source_path="$AIUSAGE_INSTALL_SOURCE"
 update_shell_path=1
 
@@ -229,6 +230,12 @@ if [ -z "$install_dir" ]; then
 fi
 
 check_required_dependencies
+
+if printf '%s' "$install_dir" | LC_ALL=C grep '[[:cntrl:]]' >/dev/null 2>&1 ||
+  [ "$(printf '%s' "$install_dir" | wc -l | tr -d ' ')" != 0 ]; then
+  printf "aiusage install: install directory contains control characters\n" >&2
+  exit 1
+fi
 
 mkdir -p "$install_dir"
 dest="$install_dir/aiusage"

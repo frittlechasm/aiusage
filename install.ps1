@@ -64,8 +64,8 @@ Set-Content -LiteralPath $CmdPath -Encoding ASCII -Value @(
     "bash ""%~dp0aiusage"" %*"
 )
 Set-Content -LiteralPath $Ps1Path -Encoding ASCII -Value @(
-    "& bash ""$ScriptPath"" @args",
-    "exit `$LASTEXITCODE"
+    '& bash (Join-Path $PSScriptRoot ''aiusage'') @args',
+    'exit $LASTEXITCODE'
 )
 
 Write-Host "aiusage install: installed $ScriptPath"
