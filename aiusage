@@ -430,13 +430,14 @@ draw_http_error() {
   esac
 }
 
-ALL_PROVIDERS=(claude codex cursor gemini jetbrains copilot opencode-go grok)
+AUTO_PROVIDERS=(claude codex cursor antigravity jetbrains copilot opencode-go grok)
 
 provider_label() {
   case "$1" in
   claude) printf "Claude" ;;
   codex) printf "Codex" ;;
   cursor) printf "Cursor" ;;
+  antigravity) printf "Antigravity" ;;
   gemini) printf "Gemini" ;;
   jetbrains) printf "JetBrains" ;;
   copilot) printf "Copilot" ;;
@@ -451,6 +452,7 @@ provider_fetch_fn() {
   claude) printf "fetch_claude" ;;
   codex) printf "fetch_codex" ;;
   cursor) printf "fetch_cursor" ;;
+  antigravity) printf "fetch_antigravity" ;;
   gemini) printf "fetch_gemini" ;;
   jetbrains) printf "fetch_jetbrains" ;;
   copilot) printf "fetch_copilot" ;;
@@ -461,10 +463,7 @@ provider_fetch_fn() {
 }
 
 provider_is_known() {
-  case "$1" in
-  claude | codex | cursor | gemini | jetbrains | copilot | opencode-go | grok) return 0 ;;
-  *) return 1 ;;
-  esac
+  provider_fetch_fn "$1" >/dev/null
 }
 
 provider_list_contains() {
@@ -483,6 +482,7 @@ provider_unavailable_message() {
   claude) printf "claude is not installed" ;;
   codex) printf "codex is not installed" ;;
   cursor) printf "Cursor not available — set CURSOR_COOKIE or ensure a supported browser (Firefox/Chrome/Arc/Brave/Edge) with sqlite3 is present" ;;
+  antigravity) printf "agy is not installed (Antigravity CLI)" ;;
   gemini) printf "gemini is not installed" ;;
   jetbrains) printf "jetbrains usage data is unavailable" ;;
   copilot) printf "copilot not available — set COPILOT_GITHUB_TOKEN or run: copilot login" ;;
@@ -497,6 +497,7 @@ provider_available() {
   claude) command -v claude >/dev/null 2>&1 ;;
   codex) command -v codex >/dev/null 2>&1 ;;
   cursor) [[ -n "${CURSOR_COOKIE:-}" ]] || _cursor_has_browser ;;
+  antigravity) type -P agy >/dev/null 2>&1 ;;
   gemini) command -v gemini >/dev/null 2>&1 ;;
   jetbrains) [[ -n "$(find_jetbrains_quota_file)" ]] ;;
   copilot) _copilot_auth_source_available ;;
@@ -881,6 +882,9 @@ cleanup_running_fetches() {
   for pid in ${WAIT_PIDS[@]+"${WAIT_PIDS[@]}"}; do
     kill "$pid" 2>/dev/null || true
   done
+  for pid in ${WAIT_PIDS[@]+"${WAIT_PIDS[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
   for tmp in ${WAIT_TMPS[@]+"${WAIT_TMPS[@]}"}; do
     rm -f "$tmp"
   done
@@ -893,33 +897,55 @@ start_provider_fetches() {
   WAIT_TMPS=()
 
   for provider in "$@"; do
+    [[ -z "$fetch_startup_signal" ]] || break
     label=$(provider_label "$provider")
     fetch_fn=$(provider_fetch_fn "$provider")
     tmp=$(mktemp)
+    WAIT_TMPS+=("$tmp")
+    [[ -z "$fetch_startup_signal" ]] || break
     # Capture worker stderr into its section: stray errors would otherwise
     # overwrite the live spinner line on the terminal.
     "$fetch_fn" >"$tmp" 2>&1 &
-    WAIT_LABELS+=("$label")
     WAIT_PIDS+=("$!")
-    WAIT_TMPS+=("$tmp")
+    WAIT_LABELS+=("$label")
   done
 }
 
-run_fetches_with_loading() {
-  start_provider_fetches "$@"
+cancel_running_fetches() {
+  local signal="${fetch_startup_signal:-$1}"
+  # Finish recording any file or worker just created before cleaning up.
+  if ((fetches_starting)); then
+    fetch_startup_signal="$signal"
+    return
+  fi
+  trap '' HUP INT TERM
+  trap - EXIT
+  cleanup_running_fetches
+  printf '\n'
+  trap - "$signal"
+  kill -s "$signal" "$$"
+}
 
+run_fetches_with_loading() {
+  local fetches_starting=1 fetch_startup_signal=""
   # These handlers replace the entry-point EXIT trap, so they must also
   # print the trailing newline it promises.
-  trap 'cleanup_running_fetches; printf "\n"; trap - INT;  kill -INT  $$' INT
-  trap 'cleanup_running_fetches; printf "\n"; trap - TERM; kill -TERM $$' TERM
+  trap 'cancel_running_fetches HUP' HUP
+  trap 'cancel_running_fetches INT' INT
+  trap 'cancel_running_fetches TERM' TERM
   trap 'cleanup_running_fetches; printf "\n"' EXIT
 
+  start_provider_fetches "$@"
+  fetches_starting=0
+  if [[ -n "$fetch_startup_signal" ]]; then
+    cancel_running_fetches "$fetch_startup_signal"
+  fi
   wait_and_render_fetches
   cleanup_running_fetches
   WAIT_LABELS=()
   WAIT_PIDS=()
   WAIT_TMPS=()
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
 }
 
 run_named_providers() {
@@ -962,16 +988,22 @@ run_named_providers() {
 }
 
 run_all_parallel() {
-  local available=() provider provider_list
+  local candidates=("${AUTO_PROVIDERS[@]}") available=() provider provider_list
 
-  for provider in "${ALL_PROVIDERS[@]}"; do
+  for provider in "$@"; do
+    if ! provider_list_contains "$provider" "${candidates[@]}"; then
+      candidates+=("$provider")
+    fi
+  done
+
+  for provider in "${candidates[@]}"; do
     if provider_available "$provider"; then
       available+=("$provider")
     fi
   done
 
   if (( ${#available[@]} == 0 )); then
-    provider_list=$(printf "%s, " "${ALL_PROVIDERS[@]}")
+    provider_list=$(printf "%s, " "${candidates[@]}")
     provider_list="${provider_list%, }"
     printf "No AI providers found (%s).\n" "$provider_list" >&2
     return 1
@@ -1683,6 +1715,140 @@ fetch_cursor() {
   percent=$(calculate_percent "${used:-0}" "$limit")
   draw_bar "Monthly" "$percent"
   printf "  %-*s ${DIM}%s / %s requests${RESET}\n" "$LABEL_WIDTH" "" "${used:-0}" "$limit"
+}
+
+# ── antigravity ─────────────────────────────────────────
+
+run_antigravity_command() {
+  local limit="$1" work_dir="$2" pid deadline
+  shift 2
+  # The fetch worker sets this flag when the CLI cancels its checks.
+  ((agy_cancelled == 0)) || return 130
+
+  # Give the invocation its own process group so cancellation also stops
+  # subprocesses launched by the agy executable or its wrapper.
+  set -m || return 1
+  (
+    # Preserve the caller's PATH lookups after moving the probe to its own directory.
+    probe_path="$work_dir"
+    remaining_path="$PATH:"
+    while [[ -n "$remaining_path" ]]; do
+      entry=${remaining_path%%:*}
+      remaining_path=${remaining_path#*:}
+      [[ "$entry" == /* ]] || entry="$PWD/$entry"
+      probe_path="$probe_path:$entry"
+    done
+    cd "$work_dir" || exit 1
+    export AGY_CLI_DISABLE_AUTO_UPDATE=true PATH="$probe_path" BROWSER="$work_dir/open"
+    exec "$@"
+  ) </dev/null >"$work_dir/output" 2>/dev/null &
+  pid=$!
+  set +m
+
+  # The deadline includes waiting for authentication, which agy's print timeout omits.
+  deadline=$((SECONDS + limit))
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((agy_cancelled || SECONDS >= deadline)); then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      ((agy_cancelled == 0)) || return 130
+      return 124
+    fi
+    sleep 0.1
+  done
+  wait "$pid"
+}
+
+check_antigravity_quota() {
+  local agy_path="$1" work_dir="$2" launcher version rows
+
+  # agy can open a browser when silent sign-in fails, even in print mode.
+  for launcher in open xdg-open; do
+    if ! printf '#!/bin/sh\nexit 1\n' >"$work_dir/$launcher" || ! chmod 700 "$work_dir/$launcher"; then
+      draw_error "could not prepare the Antigravity quota check"
+      return
+    fi
+  done
+
+  run_antigravity_command 3 "$work_dir" "$agy_path" --version || {
+    case $? in
+    124) draw_error "Antigravity version check timed out" ;;
+    130) ;;
+    *) draw_error "could not check the agy version" ;;
+    esac
+    return
+  }
+  # Older print mode could treat /usage as a model prompt.
+  version=$(<"$work_dir/output")
+  if ! version_is_newer "$version" "1.1.10"; then
+    draw_error "Antigravity usage requires agy 1.1.11 or later"
+    return
+  fi
+
+  local settings_file="$HOME/.gemini/antigravity-cli/settings.json"
+  # With slash commands disabled, agy sends /usage to the model as text.
+  if [[ -f "$settings_file" ]] && jq -e '.disableSlashCommands == true' "$settings_file" >/dev/null 2>&1; then
+    draw_error "Antigravity quota checks require slash commands to be enabled in agy"
+    return
+  fi
+
+  run_antigravity_command 15 "$work_dir" "$agy_path" -p /usage --output-format json || {
+    case $? in
+    124) draw_error "Antigravity quota check timed out. Check your sign-in with agy." ;;
+    130) ;;
+    *) draw_error "Antigravity quota check failed. Update agy and check your sign-in." ;;
+    esac
+    return
+  }
+
+  if ! rows=$(jq -er '
+    def clean_label: strings | gsub("[[:cntrl:]]"; "") | select(length > 0);
+    def reset_time: strings
+      | select(test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})\\z"));
+
+    select(.status == "SUCCESS" and .command.name == "usage")
+    | .command.data.groups | arrays | .[]
+    | select(type == "object")
+    | (.name | clean_label) as $group
+    | .buckets | arrays | .[]
+    | select(type == "object" and (.disabled // false) == false)
+    | select((.remaining_fraction | type) == "number" and .remaining_fraction >= 0 and .remaining_fraction <= 1)
+    | (.window | clean_label) as $window
+    | [$group, $window, ((1 - .remaining_fraction) * 100 | round | tostring), ((.reset_time | reset_time) // "")]
+    | join("\u001f")
+  ' "$work_dir/output" 2>/dev/null); then
+    draw_error "Antigravity quota data is unavailable"
+    return
+  fi
+
+  local group last_group="" window percent reset_time reset_epoch
+  while IFS=$'\x1f' read -r group window percent reset_time; do
+    if [[ "$group" != "$last_group" ]]; then
+      printf '  %s\n' "$group"
+      last_group="$group"
+    fi
+    [[ "$window" == "weekly" ]] && window="Weekly"
+    draw_bar "$window" "$percent"
+    reset_epoch=$(normalize_epoch "$reset_time")
+    if [[ -n "$reset_epoch" ]]; then
+      draw_reset "$reset_epoch"
+    fi
+  done <<<"$rows"
+}
+
+fetch_antigravity() {
+  local agy_path work_dir agy_cancelled=0
+  agy_path=$(type -P agy) || { draw_error "agy is not installed (Antigravity CLI)"; return; }
+  [[ "$agy_path" == /* ]] || agy_path="$PWD/$agy_path"
+  trap 'agy_cancelled=1' HUP TERM
+  if work_dir=$(mktemp -d "${TMPDIR:-/tmp}/aiusage-antigravity.XXXXXXXX"); then
+    [[ "$work_dir" == /* ]] || work_dir="$PWD/$work_dir"
+    check_antigravity_quota "$agy_path" "$work_dir"
+    rm -rf -- "$work_dir"
+  else
+    draw_error "could not prepare the Antigravity quota check"
+  fi
+  trap - HUP TERM
 }
 
 # ── gemini ──────────────────────────────────────────────
@@ -2432,14 +2598,15 @@ Providers:
   claude       Show Claude usage
   codex        Show Codex usage
   cursor       Show Cursor usage (auto-detects from browser or CURSOR_COOKIE)
-  gemini       Show Gemini CLI usage
+  antigravity  Show Antigravity usage (uses agy login)
+  gemini       Show legacy Gemini Code Assist usage (deprecated, explicit only)
   jetbrains    Show JetBrains AI usage
   copilot      Show GitHub Copilot usage (uses copilot login or COPILOT_GITHUB_TOKEN)
   opencode-go  Show OpenCode Go usage (uses opencode login or an OpenCode API key)
   grok         Show Grok CLI usage (uses grok login)
 
 Pass one or more providers to print only those sections.
-Omit provider, or pass 'all', to print all detected providers.
+Omit provider, or pass 'all', to print detected providers. Add 'gemini' to include it.
 EOF
 }
 
@@ -2499,7 +2666,7 @@ run_from_args() {
 
   if ((run_all)); then
     check_required_dependencies
-    run_all_parallel
+    run_all_parallel ${requested[@]+"${requested[@]}"}
     return
   fi
 
