@@ -691,28 +691,31 @@ assert_eq "login-key" "$key" "opencode-go auth: non-object dedicated entry falls
 rm -rf "$_tmp"
 
 # The provider-specific environment variable wins over the official shared name.
-key=$(OPENCODE_GO_API_KEY="specific-key" OPENCODE_API_KEY="shared-key" _opencode_go_resolve_key)
-assert_eq "specific-key" "$key" "opencode-go auth: provider-specific env key takes precedence"
-key=$(OPENCODE_GO_API_KEY= OPENCODE_API_KEY="shared-key" _opencode_go_resolve_key)
-assert_eq "shared-key" "$key" "opencode-go auth: supports OPENCODE_API_KEY"
+specific_key_fixture="specific-key"
+shared_key_fixture="shared-key"
+key=$(OPENCODE_GO_API_KEY="$specific_key_fixture" OPENCODE_API_KEY="$shared_key_fixture" _opencode_go_resolve_key)
+assert_eq "$specific_key_fixture" "$key" "opencode-go auth: provider-specific env key takes precedence"
+key=$(OPENCODE_GO_API_KEY= OPENCODE_API_KEY="$shared_key_fixture" _opencode_go_resolve_key)
+assert_eq "$shared_key_fixture" "$key" "opencode-go auth: supports OPENCODE_API_KEY"
 
 # Request contract: public endpoint with Bearer authentication.
+opencode_key_fixture="fake-key"
 _capture=$(mktemp)
 http_json() {
   printf '%s\n' "$@" >"$_capture"
   HTTP_STATUS="200"
   HTTP_BODY='{"usage":{"rolling":{"percent":12,"resetsAt":"2026-09-01T02:00:00Z"}}}'
 }
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 request=$(<"$_capture")
 rm -f "$_capture"
 assert_contains "$request" "https://opencode.ai/zen/go/v1/usage" "fetch_opencode_go request: uses public usage endpoint"
-assert_contains "$request" "Authorization: Bearer fake-key" "fetch_opencode_go request: sends Bearer key"
+assert_contains "$request" "Authorization: Bearer $opencode_key_fixture" "fetch_opencode_go request: sends Bearer key"
 assert_contains "$out" "5h" "fetch_opencode_go request: renders response"
 
 # All authoritative windows are rendered, including an explicit zero.
 set_http_response "200" '{"usage":{"rolling":{"status":"ok","percent":12.5,"resetsAt":"2026-09-01T02:00:00Z"},"weekly":{"status":"ok","percent":47,"resetsAt":"2026-09-08T00:00:00Z"},"monthly":{"status":"ok","percent":0,"resetsAt":"2026-10-01T00:00:00Z"}},"useBalance":false}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "5h"      "fetch_opencode_go 200: shows rolling 5h bar"
 assert_contains "$out" "12%"     "fetch_opencode_go 200: shows rolling usage"
 assert_contains "$out" "Weekly"  "fetch_opencode_go 200: shows weekly bar"
@@ -723,7 +726,7 @@ assert_not_contains "$out" "reset: --" "fetch_opencode_go 200: renders API reset
 
 # Optional windows stay aligned: a missing window is omitted, not padded.
 set_http_response "200" '{"usage":{"rolling":{"percent":9,"resetsAt":"2026-09-01T02:00:00Z"},"monthly":{"percent":31,"resetsAt":"2026-10-01T00:00:00Z"}}}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "5h" "fetch_opencode_go partial: keeps rolling window"
 assert_not_contains "$out" "Weekly" "fetch_opencode_go partial: omits missing weekly window"
 assert_contains "$out" "Monthly" "fetch_opencode_go partial: keeps monthly window aligned"
@@ -731,12 +734,12 @@ assert_contains "$out" "31%" "fetch_opencode_go partial: shows monthly usage"
 
 # Undocumented response shapes are ignored rather than guessed at.
 set_http_response "200" '{"rollingUsage":{"usagePercent":9,"resetInSec":1200}}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go legacy shape: ignored"
 
 # A rate-limited window still shows its percent, with the state surfaced.
 set_http_response "200" '{"usage":{"rolling":{"status":"rate-limited","percent":100,"resetsAt":"2026-09-01T02:00:00Z"},"weekly":{"status":"ok","percent":10,"resetsAt":"2026-09-08T00:00:00Z"}}}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "5h" "fetch_opencode_go rate-limited: keeps rolling window"
 assert_contains "$out" "100%" "fetch_opencode_go rate-limited: shows rolling usage"
 assert_contains "$out" "rate limited" "fetch_opencode_go rate-limited: surfaces the status"
@@ -751,7 +754,7 @@ assert_not_contains "$weekly_line" "rate limited" "fetch_opencode_go rate-limite
 set_http_response "200" '{"usage":{"rolling":{"status":"ok","percent":5},"weekly":{"status":"ok","percent":10,"resetsAt":"2026-09-08T00:00:00Z"}}}'
 out=$(
   set -e
-  OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1
+  OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1
 )
 assert_contains "$out" "5h" "fetch_opencode_go missing reset: keeps rolling window"
 assert_contains "$out" "Weekly" "fetch_opencode_go missing reset: later windows still render"
@@ -760,7 +763,8 @@ assert_not_contains "$out" "reset: --" "fetch_opencode_go missing reset: omits u
 # Authentication, network, and response-shape errors are distinct.
 # 401 with a key from the environment points at the environment variable.
 set_http_response "401" ""
-out=$(OPENCODE_GO_API_KEY="expired-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+invalid_key_fixture="expired-key"
+out=$(OPENCODE_GO_API_KEY="$invalid_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "API key is invalid" "fetch_opencode_go 401: invalid key message"
 assert_contains "$out" "OPENCODE_GO_API_KEY" "fetch_opencode_go 401 env key: names the environment variable"
 
@@ -774,20 +778,20 @@ assert_contains "$out" "API key is invalid" "fetch_opencode_go 401 file key: inv
 assert_contains "$out" "opencode auth login" "fetch_opencode_go 401 file key: names re-login"
 
 set_http_response "403" ""
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "no OpenCode Go subscription" "fetch_opencode_go 403: subscription message"
 
 set_http_response "000" ""
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "network error" "fetch_opencode_go 000: network error message"
 
 set_http_response "200" ''
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go empty 200: unavailable, not HTTP failure"
 assert_not_contains "$out" "HTTP 200" "fetch_opencode_go empty 200: no contradictory status message"
 
 set_http_response "200" '{"unexpected":true}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go malformed 200: response-shape error"
 
 # ── fetch_grok ──────────────────────────────────────────────
