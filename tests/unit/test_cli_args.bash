@@ -72,6 +72,8 @@ out=$(env PATH="$test_path" bash "$AIUSAGE_SCRIPT" --help 2>&1); code=$?
 assert_eq "0" "$code"           "--help: exits 0"
 assert_contains "$out" "Usage:" "--help: shows usage header"
 assert_contains "$out" "claude" "--help: lists providers"
+assert_contains "$out" "antigravity" "--help: documents Antigravity"
+assert_contains "$out" "Gemini Code Assist usage (deprecated, explicit only)" "--help: marks Gemini deprecated"
 assert_contains "$out" "aiusage update" "--help: documents self-update command"
 
 out=$(env PATH="$test_path" bash "$AIUSAGE_SCRIPT" -h 2>&1); code=$?

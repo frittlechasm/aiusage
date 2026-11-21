@@ -40,10 +40,10 @@ curl -q -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/instal
 ## Usage
 
 ```bash
-./aiusage                         # all available providers
+./aiusage                         # auto-detect providers
 ./aiusage claude                  # Claude only
 ./aiusage cursor claude           # Cursor + Claude
-./aiusage codex gemini copilot    # any subset, in the order you want
+./aiusage codex antigravity       # any subset, in the order you want
 ./aiusage opencode-go             # OpenCode Go only
 ./aiusage --version               # print the installed version
 ./aiusage update                  # update to the latest GitHub release
@@ -55,7 +55,7 @@ be writable by the current user.
 ## How it works
 
 - Single self-contained bash script — no build step, no daemon, no framework.
-- Reads local auth or quota state already present on your machine, then calls provider usage endpoints.
+- Reads quota reports or local quota files, or calls provider usage endpoints with existing credentials.
 - On macOS, Claude credentials are read from Keychain first, falling back to `~/.claude/.credentials.json` when no token can be read. Linux uses the
 credentials file.
 - Local sources include `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.local/share/opencode/auth.json`, `~/.grok/auth.json`, Claude credentials,
@@ -69,7 +69,8 @@ browser cookies for Cursor, and JetBrains quota files.
 | Claude | `5h`, `Weekly`, and optional `Fable` usage bars, banked reset count and expiries when offered, extra credit usage | `claude` login credentials |
 | Codex | Available usage windows (for example `5h` or `Weekly`), banked reset expiries, and extra credits | `~/.codex/auth.json` |
 | Cursor | Monthly credit or request usage | Browser cookies or `CURSOR_COOKIE` |
-| Gemini | Quota usage for Google OAuth / Code Assist | `gemini` login credentials |
+| Antigravity | Usage and reset times for each model group and quota window | `agy` login |
+| Gemini (deprecated) | Legacy Code Assist quota usage | `gemini` login credentials |
 | JetBrains | AI credit usage from local IDE quota state | `AIAssistantQuotaManager2.xml` |
 | Copilot | AI Credits usage, with legacy `Premium`, `Chat`, and `Completions` quotas when applicable | `COPILOT_GITHUB_TOKEN` or `copilot login` |
 | OpenCode Go | `5h`, `Weekly`, and `Monthly` usage | `opencode` login credentials, `OPENCODE_GO_API_KEY`, or `OPENCODE_API_KEY` |
@@ -77,6 +78,12 @@ browser cookies for Cursor, and JetBrains quota files.
 
 - Claude limit resets can be redeemed in **Settings → Usage** on Claude web or Desktop; the CLI shows the remaining count and available expiry dates.
 - Cursor session lookup is automatic from Firefox, Chrome, Arc, Brave, Edge, or Helium.
+- Antigravity uses the optional `agy` CLI, version 1.1.11 or later. Sign in with `agy` and leave slash commands enabled.
+  If `agy` is installed and signed out, the quota check can take up to 15 seconds.
+  [Antigravity CLI changelog](https://antigravity.google/docs/changelog)
+- Google moved individual, AI Pro, and AI Ultra users to Antigravity on June 18, 2026.
+  For existing Code Assist licenses, use `aiusage gemini` or `aiusage all gemini` to include the deprecated provider.
+  [Google's migration announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 - Copilot uses AI Credits for current plans and retains premium-request tracking for legacy annual plans.
 - Copilot plans with unlimited or org-managed quotas may show only the plan name instead of bars.
 - The Grok CLI session lasts about 6 hours and refreshes only while `grok` runs. After an idle period, run `grok` once to refresh it. `XAI_API_KEY` cannot
@@ -85,11 +92,11 @@ read subscription usage.
 
 ## Adding providers
 
-1. Verify the local auth source and a stable usage endpoint, then add `fetch_<provider>()` with logged-out, expired-session, and network-error handling.
-2. Add its identifier to `ALL_PROVIDERS` and update `provider_label()`, `provider_fetch_fn()`, `provider_is_known()`, `provider_available()`, and
-`provider_unavailable_message()`.
-3. Dispatch and argument validation use this registry.
-4. Add mocks in `tests/helpers/mock_setup.bash` and provider cases in `tests/integration/test_providers.bash`, then update the provider notes above.
+1. Verify the quota source and add `fetch_<provider>()` with logged-out, expired-session, and network-error handling as applicable.
+2. Register the provider in `provider_label()`, `provider_fetch_fn()`, `provider_available()`, and `provider_unavailable_message()`.
+   Add its identifier to `AUTO_PROVIDERS` for automatic discovery.
+3. Add provider cases in `tests/integration/test_providers.bash` and update the provider notes above.
+   Use `tests/helpers/mock_setup.bash` for HTTP mocks.
 
 ## Testing
 

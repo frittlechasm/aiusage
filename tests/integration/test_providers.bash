@@ -432,6 +432,181 @@ out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
 assert_contains "$out" "session expired" "fetch_cursor 401: session expired message"
 
+# ── Antigravity CLI and legacy Gemini discovery ───────────
+
+_agy_tmp=$(mktemp -d)
+mkdir "$_agy_tmp/bin" "$_agy_tmp/home"
+ln -s "$(command -v jq)" "$_agy_tmp/bin/jq"
+printf '#!/bin/sh\nexit 1\n' >"$_agy_tmp/bin/curl"
+printf '#!/bin/sh\nexit 1\n' >"$_agy_tmp/bin/security"
+cat >"$_agy_tmp/bin/agy" <<'EOF'
+#!/bin/sh
+if [ "$AGY_TEST_HANG" = "$1" ]; then
+  sleep 12 &
+  child=$!
+  printf '%s %s\n' "$$" "$child" >"$HOME/agy-pids"
+  wait "$child"
+fi
+if [ "$1" = --version ]; then
+  printf '%s\n' "$AGY_TEST_VERSION"
+  exit 0
+fi
+touch "$HOME/usage-requested"
+[ "$*" = "-p /usage --output-format json" ] || exit 1
+if [ "$AGY_TEST_FAIL" = 1 ]; then
+  printf 'private sign-in diagnostics\n' >&2
+  exit 1
+fi
+cat "$HOME/usage.json"
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$_agy_tmp/bin/gemini"
+chmod 755 "$_agy_tmp/bin/"{agy,gemini,curl,security}
+
+antigravity_cli() {
+  exec env -i PATH="${AGY_TEST_PATH:-$_agy_tmp/bin:/usr/bin:/bin}" HOME="$_agy_tmp/home" USER=aiusage-test TMPDIR="$_agy_tmp" TZ=UTC LC_ALL=C \
+    AGY_TEST_VERSION="${AGY_TEST_VERSION:-1.1.11}" AGY_TEST_FAIL="${AGY_TEST_FAIL:-0}" AGY_TEST_HANG="${AGY_TEST_HANG:-}" \
+    BASH_ENV="${AGY_TEST_STARTUP:+$_agy_tmp/startup.bash}" AGY_TEST_STARTUP="${AGY_TEST_STARTUP:-}" \
+    /bin/bash "$AIUSAGE_SCRIPT" "$@" 2>&1
+}
+
+cat >"$_agy_tmp/home/usage.json" <<'EOF'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+  {"name":"Gemini Models","buckets":[
+    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2030-01-02T00:00:00Z"},
+    {"id":"gemini-5h","window":"5h","remaining_fraction":0.2,"reset_time":"2030-01-03T00:00:00Z"}]},
+  {"name":"Claude\u001b and GPT models","buckets":[
+    {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-01-04T00:00:00Z\nInvented\u001fweekly\u001f50\u001f"},
+    {"id":"3p-5h","window":"5h","remaining_fraction":1,"disabled":true},
+    {"id":"3p-5h-invalid","window":"5h","remaining_fraction":1,"disabled":"true"}]},
+  {"name":"Missing quota","buckets":[{"window":"weekly"}]},
+  {"name":"Invalid quota","buckets":[{"window":"weekly","remaining_fraction":1.5}]}
+]}}}
+EOF
+out=$(antigravity_cli)
+assert_contains "$out" $'Antigravity\n' "default discovery: renders the Antigravity section"
+assert_contains "$out" "Gemini Models" "Antigravity: renders model group"
+assert_contains "$out" "Claude and GPT models" "Antigravity: renders third-party model group"
+assert_not_contains $'\n'"$out"$'\n' $'\nGemini\n' "default discovery: skips installed Gemini CLI"
+weekly=$(printf '%s\n' "$out" | awk '$1 == "Weekly" {print; getline; print; exit}')
+five_hour=$(printf '%s\n' "$out" | awk '$1 == "5h" {print; getline; print; exit}')
+assert_contains "$weekly" "25%" "Antigravity: converts remaining fraction to used percent"
+assert_contains "$five_hour" "80%" "Antigravity: renders the five-hour window"
+assert_contains "$out" "100%" "Antigravity: exhausted quota renders as fully used"
+assert_contains "$weekly" "Jan 02 12:00AM" "Antigravity: renders the weekly reset"
+assert_contains "$five_hour" "Jan 03 12:00AM" "Antigravity: renders the five-hour reset"
+assert_not_contains "$out" "Missing quota" "Antigravity: skips missing fractions"
+assert_not_contains "$out" "Invalid quota" "Antigravity: skips invalid fractions"
+assert_not_contains "$out" "Invented" "Antigravity: rejects a reset that could be read as another quota row"
+assert_eq "1" "$(printf '%s\n' "$out" | awk '$1 == "5h" {n++} END {print n+0}')" "Antigravity: skips disabled or invalid buckets"
+assert_not_contains "$out" $'\033' "Antigravity: redirected output is escape-free"
+
+out=$(antigravity_cli all)
+assert_contains "$out" $'Antigravity\n' "all: renders the Antigravity section"
+assert_not_contains $'\n'"$out"$'\n' $'\nGemini\n' "all: skips installed Gemini CLI"
+out=$(antigravity_cli all gemini antigravity)
+assert_contains "$out" $'\nGemini\n' "all gemini: includes explicitly requested Gemini"
+assert_eq "1" "$(printf '%s\n' "$out" | awk '/^Antigravity$/ {n++} END {print n+0}')" "all antigravity: renders the provider once"
+out=$(antigravity_cli gemini)
+assert_contains "$out" "not logged in run: gemini" "gemini: retains the legacy provider"
+assert_not_contains "$out" "Antigravity" "gemini: explicit request runs only Gemini"
+
+rm -f "$_agy_tmp/home/usage-requested"
+out=$(AGY_TEST_VERSION=1.1.10 antigravity_cli antigravity)
+assert_contains "$out" "requires agy 1.1.11" "Antigravity: rejects older print mode"
+assert_exit_1 "Antigravity: older print mode never receives /usage" test -e "$_agy_tmp/home/usage-requested"
+
+mkdir -p "$_agy_tmp/home/.gemini/antigravity-cli"
+printf '%s\n' '{"disableSlashCommands":true}' >"$_agy_tmp/home/.gemini/antigravity-cli/settings.json"
+out=$(antigravity_cli antigravity)
+assert_contains "$out" "require slash commands to be enabled" "Antigravity: explains why print mode is disabled"
+assert_exit_1 "Antigravity: /usage is never sent as a model prompt" test -e "$_agy_tmp/home/usage-requested"
+rm -f "$_agy_tmp/home/.gemini/antigravity-cli/settings.json"
+
+out=$(AGY_TEST_FAIL=1 antigravity_cli antigravity gemini)
+assert_contains "$out" "Antigravity quota check failed" "Antigravity: handles a failed CLI"
+assert_not_contains "$out" "private sign-in diagnostics" "Antigravity: keeps upstream stderr out of the report"
+assert_contains "$out" "not logged in run: gemini" "Antigravity: a failed CLI preserves other provider output"
+
+started=$SECONDS
+out=$(AGY_TEST_HANG=--version antigravity_cli antigravity gemini)
+assert_contains "$out" "Antigravity version check timed out" "Antigravity: bounds a stalled version check"
+assert_contains "$out" "not logged in run: gemini" "Antigravity: a stalled version check preserves peer output"
+assert_exit_0 "Antigravity: timeout stops the stalled version process promptly" test "$((SECONDS - started))" -lt 9
+
+rm -f "$_agy_tmp/home/agy-pids"
+AGY_TEST_HANG=-p antigravity_cli antigravity >"$_agy_tmp/cancel-output" &
+cli_pid=$!
+deadline=$((SECONDS + 5))
+while [[ ! -s "$_agy_tmp/home/agy-pids" ]] && ((SECONDS < deadline)); do
+  sleep 0.05
+done
+started=$SECONDS
+if read -r agy_pid agy_child <"$_agy_tmp/home/agy-pids" && kill -TERM "$cli_pid"; then
+  wait "$cli_pid" 2>/dev/null; code=$?
+  assert_eq "143" "$code" "Antigravity: CLI exits with SIGTERM during the probe"
+  assert_exit_0 "Antigravity: cancellation stops the stalled usage process promptly" test "$((SECONDS - started))" -lt 9
+  assert_exit_1 "Antigravity: cancellation stops and reaps the probe" kill -0 "$agy_pid"
+  if command -v ps >/dev/null; then
+    child_state=$(ps -o stat= -p "$agy_child")
+    [[ -z "$child_state" || "$child_state" == *Z* ]] &&
+      pass "Antigravity: cancellation stops the probe's child" ||
+      fail "Antigravity: cancellation stops the probe's child" "child state $child_state"
+  else
+    skip "Antigravity: cancellation stops the probe's child" "ps unavailable"
+  fi
+  assert_exit_1 "Antigravity: cancellation cleans up before CLI exit" compgen -G "$_agy_tmp/aiusage-antigravity.*"
+else
+  fail "Antigravity: cancel a running probe" "the probe did not start"
+  wait "$cli_pid" 2>/dev/null
+fi
+
+cat >"$_agy_tmp/startup.bash" <<'EOF'
+# Inject TERM immediately before each resource is recorded.
+set -T
+trap 'case "$AGY_TEST_STARTUP:$BASH_COMMAND" in
+  '\''file:WAIT_TMPS+=("$tmp")'\'')
+    printf "%s\n" "$tmp" >"$HOME/startup-resource"
+    kill -TERM "$$"
+    ;;
+  '\''worker:WAIT_PIDS+=("$!")'\'')
+    printf "%s\n" "$!" >"$HOME/startup-resource"
+    kill -TERM "$$"
+    ;;
+esac' DEBUG
+EOF
+for boundary in file worker; do
+  rm -f "$_agy_tmp/home/startup-resource"
+  AGY_TEST_STARTUP="$boundary" AGY_TEST_HANG=-p antigravity_cli antigravity >/dev/null 2>&1 &
+  wait "$!" 2>/dev/null; code=$?
+  assert_eq 143 "$code" "provider launch: re-raises TERM during $boundary registration"
+  if read -r resource <"$_agy_tmp/home/startup-resource"; then
+    if [[ "$boundary" == file ]]; then
+      assert_exit_1 "provider launch: removes the newly created output file" test -e "$resource"
+    else
+      assert_exit_1 "provider launch: reaps the newly spawned worker" kill -0 "$resource"
+    fi
+  else
+    fail "provider launch: inject TERM during $boundary registration" "boundary was not reached"
+  fi
+done
+
+for helper in awk cat chmod date mktemp rm sed sleep touch; do
+  ln -s "$(command -v "$helper")" "$_agy_tmp/bin/$helper"
+done
+out=$(cd "$_agy_tmp" && AGY_TEST_PATH=bin antigravity_cli antigravity)
+assert_contains "$out" "Gemini Models" "Antigravity: resolves commands on a relative-only PATH"
+
+printf '%s\n' '{"status":"SUCCESS","response":"looks like usage"}' >"$_agy_tmp/home/usage.json"
+out=$(antigravity_cli antigravity)
+assert_contains "$out" "quota data is unavailable" "Antigravity: requires a structured usage report"
+
+rm -f "$_agy_tmp/bin/agy"
+out=$(antigravity_cli antigravity); code=$?
+assert_eq "1" "$code" "Antigravity: missing optional CLI exits 1"
+assert_contains "$out" "agy is not installed" "Antigravity: reports missing CLI"
+assert_exit_1 "Antigravity: removes temporary probe directories" compgen -G "$_agy_tmp/aiusage-antigravity.*"
+rm -rf "$_agy_tmp"
+
 # ── fetch_gemini ──────────────────────────────────────────
 
 # No credentials file
@@ -691,28 +866,31 @@ assert_eq "login-key" "$key" "opencode-go auth: non-object dedicated entry falls
 rm -rf "$_tmp"
 
 # The provider-specific environment variable wins over the official shared name.
-key=$(OPENCODE_GO_API_KEY="specific-key" OPENCODE_API_KEY="shared-key" _opencode_go_resolve_key)
-assert_eq "specific-key" "$key" "opencode-go auth: provider-specific env key takes precedence"
-key=$(OPENCODE_GO_API_KEY= OPENCODE_API_KEY="shared-key" _opencode_go_resolve_key)
-assert_eq "shared-key" "$key" "opencode-go auth: supports OPENCODE_API_KEY"
+specific_key_fixture="specific-key"
+shared_key_fixture="shared-key"
+key=$(OPENCODE_GO_API_KEY="$specific_key_fixture" OPENCODE_API_KEY="$shared_key_fixture" _opencode_go_resolve_key)
+assert_eq "$specific_key_fixture" "$key" "opencode-go auth: provider-specific env key takes precedence"
+key=$(OPENCODE_GO_API_KEY= OPENCODE_API_KEY="$shared_key_fixture" _opencode_go_resolve_key)
+assert_eq "$shared_key_fixture" "$key" "opencode-go auth: supports OPENCODE_API_KEY"
 
 # Request contract: public endpoint with Bearer authentication.
+opencode_key_fixture="fake-key"
 _capture=$(mktemp)
 http_json() {
   printf '%s\n' "$@" >"$_capture"
   HTTP_STATUS="200"
   HTTP_BODY='{"usage":{"rolling":{"percent":12,"resetsAt":"2026-09-01T02:00:00Z"}}}'
 }
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 request=$(<"$_capture")
 rm -f "$_capture"
 assert_contains "$request" "https://opencode.ai/zen/go/v1/usage" "fetch_opencode_go request: uses public usage endpoint"
-assert_contains "$request" "Authorization: Bearer fake-key" "fetch_opencode_go request: sends Bearer key"
+assert_contains "$request" "Authorization: Bearer $opencode_key_fixture" "fetch_opencode_go request: sends Bearer key"
 assert_contains "$out" "5h" "fetch_opencode_go request: renders response"
 
 # All authoritative windows are rendered, including an explicit zero.
 set_http_response "200" '{"usage":{"rolling":{"status":"ok","percent":12.5,"resetsAt":"2026-09-01T02:00:00Z"},"weekly":{"status":"ok","percent":47,"resetsAt":"2026-09-08T00:00:00Z"},"monthly":{"status":"ok","percent":0,"resetsAt":"2026-10-01T00:00:00Z"}},"useBalance":false}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "5h"      "fetch_opencode_go 200: shows rolling 5h bar"
 assert_contains "$out" "12%"     "fetch_opencode_go 200: shows rolling usage"
 assert_contains "$out" "Weekly"  "fetch_opencode_go 200: shows weekly bar"
@@ -723,7 +901,7 @@ assert_not_contains "$out" "reset: --" "fetch_opencode_go 200: renders API reset
 
 # Optional windows stay aligned: a missing window is omitted, not padded.
 set_http_response "200" '{"usage":{"rolling":{"percent":9,"resetsAt":"2026-09-01T02:00:00Z"},"monthly":{"percent":31,"resetsAt":"2026-10-01T00:00:00Z"}}}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "5h" "fetch_opencode_go partial: keeps rolling window"
 assert_not_contains "$out" "Weekly" "fetch_opencode_go partial: omits missing weekly window"
 assert_contains "$out" "Monthly" "fetch_opencode_go partial: keeps monthly window aligned"
@@ -731,12 +909,12 @@ assert_contains "$out" "31%" "fetch_opencode_go partial: shows monthly usage"
 
 # Undocumented response shapes are ignored rather than guessed at.
 set_http_response "200" '{"rollingUsage":{"usagePercent":9,"resetInSec":1200}}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go legacy shape: ignored"
 
 # A rate-limited window still shows its percent, with the state surfaced.
 set_http_response "200" '{"usage":{"rolling":{"status":"rate-limited","percent":100,"resetsAt":"2026-09-01T02:00:00Z"},"weekly":{"status":"ok","percent":10,"resetsAt":"2026-09-08T00:00:00Z"}}}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "5h" "fetch_opencode_go rate-limited: keeps rolling window"
 assert_contains "$out" "100%" "fetch_opencode_go rate-limited: shows rolling usage"
 assert_contains "$out" "rate limited" "fetch_opencode_go rate-limited: surfaces the status"
@@ -751,7 +929,7 @@ assert_not_contains "$weekly_line" "rate limited" "fetch_opencode_go rate-limite
 set_http_response "200" '{"usage":{"rolling":{"status":"ok","percent":5},"weekly":{"status":"ok","percent":10,"resetsAt":"2026-09-08T00:00:00Z"}}}'
 out=$(
   set -e
-  OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1
+  OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1
 )
 assert_contains "$out" "5h" "fetch_opencode_go missing reset: keeps rolling window"
 assert_contains "$out" "Weekly" "fetch_opencode_go missing reset: later windows still render"
@@ -760,7 +938,8 @@ assert_not_contains "$out" "reset: --" "fetch_opencode_go missing reset: omits u
 # Authentication, network, and response-shape errors are distinct.
 # 401 with a key from the environment points at the environment variable.
 set_http_response "401" ""
-out=$(OPENCODE_GO_API_KEY="expired-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+invalid_key_fixture="expired-key"
+out=$(OPENCODE_GO_API_KEY="$invalid_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "API key is invalid" "fetch_opencode_go 401: invalid key message"
 assert_contains "$out" "OPENCODE_GO_API_KEY" "fetch_opencode_go 401 env key: names the environment variable"
 
@@ -774,20 +953,20 @@ assert_contains "$out" "API key is invalid" "fetch_opencode_go 401 file key: inv
 assert_contains "$out" "opencode auth login" "fetch_opencode_go 401 file key: names re-login"
 
 set_http_response "403" ""
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "no OpenCode Go subscription" "fetch_opencode_go 403: subscription message"
 
 set_http_response "000" ""
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "network error" "fetch_opencode_go 000: network error message"
 
 set_http_response "200" ''
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go empty 200: unavailable, not HTTP failure"
 assert_not_contains "$out" "HTTP 200" "fetch_opencode_go empty 200: no contradictory status message"
 
 set_http_response "200" '{"unexpected":true}'
-out=$(OPENCODE_GO_API_KEY="fake-key" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go malformed 200: response-shape error"
 
 # ── fetch_grok ──────────────────────────────────────────────
