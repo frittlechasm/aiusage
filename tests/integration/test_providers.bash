@@ -336,7 +336,7 @@ unset CURSOR_COOKIE 2>/dev/null || true
 get_cursor_cookie_from_browser() { return 1; }
 _cursor_cache_read()              { return 1; }
 out=$(fetch_cursor 2>&1) || true
-assert_contains "$out" "no Cursor session" "fetch_cursor: no cookie → error"
+assert_contains "$out" "no Grok Build session" "fetch_cursor: no cookie → error"
 
 # Browser has a Cursor session but its cookie cannot be decrypted (exit 2)
 get_cursor_cookie_from_browser() { return 2; }
@@ -352,14 +352,14 @@ unset CURSOR_COOKIE
 assert_contains "$out" "Monthly" "fetch_cursor 200: shows Monthly bar"
 assert_contains "$out" "35%"     "fetch_cursor 200: shows 35%"
 
-# Current plans expose separate Cursor and other-model pools.
+# Plans with split pools expose separate first-party and other-model usage.
 set_http_response "200" '{"individualUsage":{"plan":{"autoPercentUsed":12,"apiPercentUsed":47,"totalPercentUsed":50}},"billingCycleEnd":"2026-04-28T00:00:00Z"}'
 CURSOR_COOKIE="fake-session-token"
 out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
-cursor_line=$(printf '%s\n' "$out" | grep "Cursor")
+first_party_line=$(printf '%s\n' "$out" | grep "First-party")
 other_line=$(printf '%s\n' "$out" | grep "Other")
-assert_contains "$cursor_line" "12%" "fetch_cursor pools: shows Cursor pool usage"
+assert_contains "$first_party_line" "12%" "fetch_cursor pools: shows first-party model usage"
 assert_contains "$other_line" "47%" "fetch_cursor pools: shows other-model pool usage"
 assert_not_contains "$out" "Monthly" "fetch_cursor pools: omits aggregate plan usage"
 
@@ -1020,7 +1020,7 @@ assert_contains "$out" "reset:" "fetch_grok unknown period: renders to completio
 # A missing percentage is an error, not a fabricated 0% bar.
 _grok_body='{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2030-01-08T16:40:17.211+00:00"}}}'
 out=$(GROK_HOME="$_tmp" fetch_grok 2>&1) || true
-assert_contains "$out" "Grok usage data is unavailable" "fetch_grok missing percent: unavailable error"
+assert_contains "$out" "Grok Build TUI usage data is unavailable" "fetch_grok missing percent: unavailable error"
 assert_not_contains "$out" "%" "fetch_grok missing percent: no usage bar"
 
 set_http_response "401" '{"error":"Invalid or expired credentials"}'

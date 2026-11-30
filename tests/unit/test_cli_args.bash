@@ -38,11 +38,12 @@ assert_exit_1 "provider_is_known: CLAUDE uppercase" provider_is_known "CLAUDE"
 
 assert_eq "Claude"    "$(provider_label 'claude')"    "provider_label: claude"
 assert_eq "Codex"     "$(provider_label 'codex')"     "provider_label: codex"
-assert_eq "Cursor"    "$(provider_label 'cursor')"    "provider_label: cursor"
+assert_eq "Grok Build" "$(provider_label 'cursor')" "provider_label: cursor"
 assert_eq "Gemini"    "$(provider_label 'gemini')"    "provider_label: gemini"
 assert_eq "JetBrains" "$(provider_label 'jetbrains')" "provider_label: jetbrains"
 assert_eq "Copilot"   "$(provider_label 'copilot')"   "provider_label: copilot"
 assert_eq "OpenCode Go" "$(provider_label 'opencode-go')" "provider_label: opencode-go"
+assert_eq "Grok Build TUI" "$(provider_label 'grok')" "provider_label: grok"
 
 # ── provider_list_contains ────────────────────────────────
 
@@ -72,6 +73,8 @@ out=$(env PATH="$test_path" bash "$AIUSAGE_SCRIPT" --help 2>&1); code=$?
 assert_eq "0" "$code"           "--help: exits 0"
 assert_contains "$out" "Usage:" "--help: shows usage header"
 assert_contains "$out" "claude" "--help: lists providers"
+assert_contains "$out" "cursor       Show Grok Build usage (browser session or CURSOR_COOKIE)" "--help: documents the cursor command"
+assert_contains "$out" "grok         Show Grok Build TUI usage (uses grok login)" "--help: documents the grok command"
 assert_contains "$out" "antigravity" "--help: documents Antigravity"
 assert_contains "$out" "Gemini Code Assist usage (deprecated, explicit only)" "--help: marks Gemini deprecated"
 assert_contains "$out" "aiusage update" "--help: documents self-update command"

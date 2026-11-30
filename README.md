@@ -26,7 +26,7 @@ irm https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.ps1 | ie
 ```
 
 - Requires `bash`, `curl`, `jq`.
-- Cursor's optional automatic browser-cookie lookup also requires `sqlite3`.
+- Grok Build's optional automatic browser-cookie lookup also requires `sqlite3`.
 - Chromium-based browsers additionally require `python3`; Linux also requires `openssl`.
   macOS uses its built-in CommonCrypto API for decryption, keeping the browser key out of process arguments.
 - Set `CURSOR_COOKIE` to skip browser lookup and these optional dependencies.
@@ -42,7 +42,8 @@ curl -q -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/instal
 ```bash
 ./aiusage                         # auto-detect providers
 ./aiusage claude                  # Claude only
-./aiusage cursor claude           # Cursor + Claude
+./aiusage cursor claude           # Grok Build + Claude
+./aiusage grok                    # Grok Build TUI only
 ./aiusage codex antigravity       # any subset, in the order you want
 ./aiusage opencode-go             # OpenCode Go only
 ./aiusage --version               # print the installed version
@@ -59,7 +60,7 @@ be writable by the current user.
 - On macOS, Claude credentials are read from Keychain first, falling back to `~/.claude/.credentials.json` when no token can be read. Linux uses the
 credentials file.
 - Local sources include `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `~/.local/share/opencode/auth.json`, `~/.grok/auth.json`, Claude credentials,
-browser cookies for Cursor, and JetBrains quota files.
+browser cookies for Grok Build, and JetBrains quota files.
 - If auth is missing, expired, or the upstream endpoint changed, that provider is shown as unavailable or returns an error line.
 
 ## Provider notes
@@ -68,16 +69,18 @@ browser cookies for Cursor, and JetBrains quota files.
 |----------|--------------|-------------|
 | Claude | `5h`, `Weekly`, and optional `Fable` usage bars, banked reset count and expiries when offered, extra credit usage | `claude` login credentials |
 | Codex | Available usage windows (for example `5h` or `Weekly`), banked reset expiries, and extra credits | `~/.codex/auth.json` |
-| Cursor | Monthly credit or request usage | Browser cookies or `CURSOR_COOKIE` |
+| Grok Build (`cursor`, formerly Cursor) | Legacy monthly credit or request usage | Browser cookies or `CURSOR_COOKIE` |
 | Antigravity | Usage and reset times for each model group and quota window | `agy` login |
 | Gemini (deprecated) | Legacy Code Assist quota usage | `gemini` login credentials |
 | JetBrains | AI credit usage from local IDE quota state | `AIAssistantQuotaManager2.xml` |
 | Copilot | AI Credits usage, with legacy `Premium`, `Chat`, and `Completions` quotas when applicable | `COPILOT_GITHUB_TOKEN` or `copilot login` |
 | OpenCode Go | `5h`, `Weekly`, and `Monthly` usage | `opencode` login credentials, `OPENCODE_GO_API_KEY`, or `OPENCODE_API_KEY` |
-| Grok | Weekly credit usage | `grok login` session in `~/.grok/auth.json` (or `$GROK_HOME`) |
+| Grok Build TUI (`grok`) | Weekly credit usage | `grok login` session in `~/.grok/auth.json` (or `$GROK_HOME`) |
 
 - Claude limit resets can be redeemed in **Settings → Usage** on Claude web or Desktop; the CLI shows the remaining count and available expiry dates.
-- Cursor session lookup is automatic from Firefox, Chrome, Arc, Brave, Edge, or Helium.
+- `aiusage cursor` can find a Grok Build session in Firefox, Chrome, Arc, Brave, Edge, or Helium.
+- Legacy Grok Build plans have monthly pools. The X Subscription shares a weekly pool across Grok Build and other Grok apps.
+  [Grok Build usage and limits](https://docs.grok.com/build/agents-window/help/models-and-usage/usage-limits)
 - Antigravity uses the optional `agy` CLI, version 1.1.11 or later. Sign in with `agy` and leave slash commands enabled.
   If `agy` is installed and signed out, the quota check can take up to 15 seconds.
   [Antigravity CLI changelog](https://antigravity.google/docs/changelog)
@@ -86,8 +89,8 @@ browser cookies for Cursor, and JetBrains quota files.
   [Google's migration announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 - Copilot uses AI Credits for current plans and retains premium-request tracking for legacy annual plans.
 - Copilot plans with unlimited or org-managed quotas may show only the plan name instead of bars.
-- The Grok CLI session lasts about 6 hours and refreshes only while `grok` runs. After an idle period, run `grok` once to refresh it. `XAI_API_KEY` cannot
-read subscription usage.
+- The Grok Build TUI session lasts about 6 hours and refreshes only while `grok` runs. After an idle period, run `grok` once to refresh it.
+  `XAI_API_KEY` cannot read subscription usage.
 - Provider endpoints and response shapes can change over time.
 
 ## Adding providers
@@ -108,8 +111,8 @@ Tests live in `tests/`. Run `./tests/run_tests` after every change.
 > [!WARNING]
 > **Security** — treat this as a local utility with access to existing auth state.
 >
-> - This script reads local auth files, local quota files, and in Cursor's case browser cookie stores. Run it only on machines you trust.
-> - On macOS, extracted Cursor and Copilot credentials are cached in the login Keychain through `security` commands on stdin.
+> - This script reads local auth files, local quota files, and browser cookie stores for Grok Build. Run it only on machines you trust.
+> - On macOS, extracted Grok Build and Copilot credentials are cached in the login Keychain through `security` commands on stdin.
 >   Normal Keychain approval rules still apply. Oversized or multiline values skip this optional cache.
 >   On Linux, they are cached in `~/.cache/aiusage/` with `0600` permissions.
 > - If you set `CURSOR_COOKIE`, `COPILOT_GITHUB_TOKEN`, `OPENCODE_GO_API_KEY`, or `OPENCODE_API_KEY` manually, avoid leaving them in shell history or dotfiles.

@@ -445,13 +445,13 @@ provider_label() {
   case "$1" in
   claude) printf "Claude" ;;
   codex) printf "Codex" ;;
-  cursor) printf "Cursor" ;;
+  cursor) printf "Grok Build" ;;
   antigravity) printf "Antigravity" ;;
   gemini) printf "Gemini" ;;
   jetbrains) printf "JetBrains" ;;
   copilot) printf "Copilot" ;;
   opencode-go) printf "OpenCode Go" ;;
-  grok) printf "Grok" ;;
+  grok) printf "Grok Build TUI" ;;
   *) return 1 ;;
   esac
 }
@@ -490,7 +490,7 @@ provider_unavailable_message() {
   case "$1" in
   claude) printf "claude is not installed" ;;
   codex) printf "codex is not installed" ;;
-  cursor) printf "Cursor not available — set CURSOR_COOKIE or ensure a supported browser (Firefox/Chrome/Arc/Brave/Edge) with sqlite3 is present" ;;
+  cursor) printf "Grok Build unavailable. Set CURSOR_COOKIE or use a supported browser (Firefox/Chrome/Arc/Brave/Edge) with sqlite3" ;;
   antigravity) printf "agy is not installed (Antigravity CLI)" ;;
   gemini) printf "gemini is not installed" ;;
   jetbrains) printf "jetbrains usage data is unavailable" ;;
@@ -1586,16 +1586,16 @@ fetch_cursor() {
   fi
   if [[ -z "$cookie" ]]; then
     if ((cookie_rc == 2)); then
-      draw_error "Cursor session found but its cookie is keyring-encrypted — set CURSOR_COOKIE to use it"
+      draw_error "Grok Build session cookie is keyring-encrypted. Set CURSOR_COOKIE to use it"
     else
-      draw_error "no Cursor session found — set CURSOR_COOKIE or log in via a browser"
+      draw_error "no Grok Build session found. Set CURSOR_COOKIE or sign in via a browser"
     fi
     return
   fi
 
   local cookie_hdr="Cookie: WorkosCursorSessionToken=$cookie"
 
-  # Step 1: try modern usage-summary endpoint (current plans — credits-based)
+  # Step 1: try the usage-summary endpoint for credit-based plans.
   local sum_resp sum_status
   http_json \
     "https://cursor.com/api/usage-summary" "" \
@@ -1657,7 +1657,7 @@ fetch_cursor() {
       )
 
     local rendered=0 plan_percent_rendered=0
-    if _cursor_draw_percent_meter "Cursor" "$auto_percent" "$rendered"; then
+    if _cursor_draw_percent_meter "First-party" "$auto_percent" "$rendered"; then
       rendered=1
       plan_percent_rendered=1
     fi
@@ -1693,11 +1693,11 @@ fetch_cursor() {
     fi
 
     if [[ "$is_unlimited" == "true" ]]; then
-      printf "  %-*s %s · unlimited\n" "$LABEL_WIDTH" "Plan" "${membership_type:-Cursor}"
+      printf "  %-*s %s · unlimited\n" "$LABEL_WIDTH" "Plan" "${membership_type:-Grok Build}"
       return
     fi
 
-    draw_error "Cursor usage data is unavailable"
+    draw_error "Grok Build usage data is unavailable"
     return
   fi
 
@@ -2560,7 +2560,7 @@ _grok_auth_file() {
   printf '%s' "${GROK_HOME:-$HOME/.grok}/auth.json"
 }
 
-# The official xAI Grok CLI refreshes this session only while it runs, so an
+# The official Grok Build TUI refreshes this session only while it runs, so an
 # idle session expires and needs another `grok` run. The billing endpoint
 # rejects xAI API keys; it needs this grok.com session.
 fetch_grok() {
@@ -2610,7 +2610,7 @@ fetch_grok() {
   IFS=$'\x1f' read -r percent period_type period_end <<<"$usage_values"
 
   if [[ ! "$percent" =~ ^-?[0-9]+([.][0-9]+)?$ ]]; then
-    draw_error "Grok usage data is unavailable"
+    draw_error "Grok Build TUI usage data is unavailable"
     return
   fi
 
@@ -2635,13 +2635,13 @@ Usage: aiusage [provider ...]
 Providers:
   claude       Show Claude usage
   codex        Show Codex usage
-  cursor       Show Cursor usage (auto-detects from browser or CURSOR_COOKIE)
+  cursor       Show Grok Build usage (browser session or CURSOR_COOKIE)
   antigravity  Show Antigravity usage (uses agy login)
   gemini       Show legacy Gemini Code Assist usage (deprecated, explicit only)
   jetbrains    Show JetBrains AI usage
   copilot      Show GitHub Copilot usage (uses copilot login or COPILOT_GITHUB_TOKEN)
   opencode-go  Show OpenCode Go usage (uses opencode login or an OpenCode API key)
-  grok         Show Grok CLI usage (uses grok login)
+  grok         Show Grok Build TUI usage (uses grok login)
 
 Pass one or more providers to print only those sections.
 Omit provider, or pass 'all', to print detected providers. Add 'gemini' to include it.
