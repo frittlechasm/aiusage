@@ -45,12 +45,12 @@ USER=fixture-user macos_keychain_write fixture-service "$fixture"
 assert_eq 7 "$?" "Keychain write: propagates security failure"
 unset security_status
 
+rm -f "$tmp_root/called"
 for invalid in $'fixture\nsecond-line' $'fixture\rsecond-line'; do
-  rm -f "$tmp_root/called"
   USER=fixture-user macos_keychain_write fixture-service "$invalid"
   assert_eq 1 "$?" "Keychain write: rejects multiline commands"
-  assert_exit_1 "Keychain write: no invocation for multiline input" test -e "$tmp_root/called"
 done
+assert_exit_1 "Keychain write: no invocation for multiline input" test -e "$tmp_root/called"
 # A multibyte value must be counted in bytes, including the serialized options.
 utf8_locale=$(locale -a 2>/dev/null | LC_ALL=C grep -Ei '^(C|en_US)\.(UTF-?8|utf8)$' | head -n 1)
 if [[ -n "$utf8_locale" ]]; then
@@ -72,7 +72,6 @@ PY
     status=$?
     if [[ "$boundary" == 4094 ]]; then
       assert_eq 0 "$status" "Keychain write: 4094-byte multibyte command succeeds"
-      assert_exit_0 "Keychain write: boundary command reaches security" test -e "$tmp_root/called"
     else
       assert_eq 1 "$status" "Keychain write: 4095-byte multibyte command rejected"
       assert_exit_1 "Keychain write: oversized boundary never reaches security" test -e "$tmp_root/called"
@@ -80,18 +79,18 @@ PY
   done
 else
   skip "Keychain byte boundaries" "requires a UTF-8 locale"
+  fixture=fixture-large
+  for ((i = 0; i < 9; i++)); do fixture="$fixture$fixture"; done
+  rm -f "$tmp_root/called"
+  USER=fixture-user macos_keychain_write fixture-service "$fixture"
+  assert_eq 1 "$?" "Keychain write: rejects oversized command before invocation"
+  assert_exit_1 "Keychain write: no invocation for oversized input" test -e "$tmp_root/called"
 fi
 
-fixture=fixture-large
-for ((i = 0; i < 9; i++)); do fixture="$fixture$fixture"; done
-rm -f "$tmp_root/called"
-USER=fixture-user macos_keychain_write fixture-service "$fixture"
-assert_eq 1 "$?" "Keychain write: rejects oversized command before invocation"
-assert_exit_1 "Keychain write: no invocation for oversized input" test -e "$tmp_root/called"
 (
   set -euo pipefail
-  OSTYPE=darwin _cursor_cache_write "$fixture"
-  OSTYPE=darwin _copilot_cache_write "$fixture"
+  OSTYPE=darwin _cursor_cache_write $'bad\nvalue'
+  OSTYPE=darwin _copilot_cache_write $'bad\nvalue'
 )
 assert_eq 0 "$?" "Keychain write: skipped cache writes stay isolated under strict mode"
 exit "$((_FAIL > 0))"

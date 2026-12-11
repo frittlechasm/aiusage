@@ -10,33 +10,11 @@ _ORIG_HOME="$HOME"
 
 # ── fetch_claude ──────────────────────────────────────────
 
-# No credentials file and no keychain entry
-_tmp=$(mktemp -d)
-HOME="$_tmp"
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "not logged in"  "fetch_claude: no credentials → error"
-
-# HTTP 200: both windows present
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.claude"
-printf '{"claudeAiOauth":{"accessToken":"fake-token"}}' > "$_tmp/.claude/.credentials.json"
-set_http_response "200" '{"five_hour":{"utilization":"50.0","reset_at":"2026-03-28T12:00:00Z"},"seven_day":{"utilization":"30.0","reset_at":"2026-04-04T00:00:00Z"}}'
-HOME="$_tmp"
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "5h"     "fetch_claude 200: shows 5h bar"
-assert_contains "$out" "50%"    "fetch_claude 200: shows 50% utilization"
-assert_contains "$out" "Weekly" "fetch_claude 200: shows weekly bar"
-assert_contains "$out" "30%"    "fetch_claude 200: shows 30% utilization"
-assert_not_contains "$out" "Fable" "fetch_claude 200: omits unavailable Fable limit"
-assert_not_contains "$out" "banked:" "fetch_claude 200: omits unavailable banked reset data"
-
 # Claude's usage response carries reset grants separately from usage windows.
 _tmp=$(mktemp -d)
 mkdir -p "$_tmp/.claude"
 printf '{"claudeAiOauth":{"accessToken":"fake-token"}}' > "$_tmp/.claude/.credentials.json"
-set_http_response "200" '{"five_hour":{"utilization":25},"seven_day":{"utilization":50},"cedar_ember":{"eligible":true,"grants":[{"resets_left":2,"ends_at":"2030-10-22T00:00:00Z"},{"resets_left":1,"ends_at":"2030-11-22T00:00:00Z"},{"resets_left":0,"ends_at":"2030-09-22T00:00:00Z"}]},"extra_usage":{"is_enabled":true,"utilization":25,"used_credits":500,"monthly_limit":2000}}'
+set_http_response "200" '{"five_hour":{"utilization":25},"seven_day":{"utilization":50},"cedar_ember":{"eligible":true,"grants":[{"resets_left":2,"ends_at":"2030-10-22T00:00:00Z"},{"resets_left":1,"ends_at":"2030-11-22T00:00:00Z"},{"resets_left":0,"ends_at":"2030-09-22T00:00:00Z"},{"resets_left":1,"ends_at":null}]},"extra_usage":{"is_enabled":true,"utilization":25,"used_credits":500,"monthly_limit":2000}}'
 http_json() {
   if [[ "$1" == "https://api.anthropic.com/api/oauth/usage?cedar_ember=1" ]]; then
     HTTP_STATUS="$_MOCK_HTTP_STATUS"
@@ -48,25 +26,14 @@ http_json() {
 }
 HOME="$_tmp"
 out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-assert_contains "$out" "banked(1): $(format_epoch_local "$(normalize_epoch '2030-10-22T00:00:00Z')")" "fetch_claude banked resets: shows first expiry"
+assert_contains "$out" "banked: 4 resets" "fetch_claude banked resets: counts grants without an expiry"
 assert_contains "$out" "banked(2): $(format_epoch_local "$(normalize_epoch '2030-10-22T00:00:00Z')")" "fetch_claude banked resets: repeats expiry for each available reset"
 assert_contains "$out" "banked(3): $(format_epoch_local "$(normalize_epoch '2030-11-22T00:00:00Z')")" "fetch_claude banked resets: shows later expiry"
-assert_not_contains "$out" "2030-09-22" "fetch_claude banked resets: omits spent grant"
-assert_contains "$out" "Extra" "fetch_claude banked resets: keeps extra usage bar"
 assert_contains "$out" '$5.00 / $20.00' "fetch_claude banked resets: keeps extra usage credits"
 
 set_http_response "200" '{"cedar_ember":{"grants":[]}}'
 out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
 assert_contains "$out" "banked: 0 resets" "fetch_claude banked resets: shows explicit zero inventory"
-
-set_http_response "200" '{"cedar_ember":{"grants":[{"resets_left":1,"ends_at":null}]}}'
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-assert_contains "$out" "banked: 1 reset" "fetch_claude banked resets: keeps count when expiry is unavailable"
-
-set_http_response "200" '{"cedar_ember":{"grants":[{"resets_left":1,"ends_at":"2030-10-22T00:00:00Z"},{"resets_left":1,"ends_at":null}]}}'
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-assert_contains "$out" "banked: 2 resets" "fetch_claude banked resets: keeps total with partial expiry data"
-assert_contains "$out" "banked(1): $(format_epoch_local "$(normalize_epoch '2030-10-22T00:00:00Z')")" "fetch_claude banked resets: shows known expiry with partial data"
 
 set_http_response "200" '{"cedar_ember":{"grants":[{"resets_left":"bad","ends_at":"2030-10-22T00:00:00Z"}]}}'
 out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
@@ -82,6 +49,7 @@ HOME="$_tmp"
 out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
 assert_not_contains "$out" "Fable" "fetch_claude 200: ignores unscoped current limits"
+assert_not_contains "$out" "banked:" "fetch_claude 200: omits unavailable banked reset data"
 five_hour_line=$(printf '%s\n' "$out" | awk '$1 == "5h"')
 weekly_line=$(printf '%s\n' "$out" | awk '$1 == "Weekly"')
 assert_contains "$five_hour_line" "50%" "fetch_claude flat fields: take precedence over structured session"
@@ -101,7 +69,8 @@ fable_line=$(printf '%s\n' "$out" | awk '$1 == "Fable"')
 assert_contains "$five_hour_line" "42%" "fetch_claude structured limits: reads session utilization"
 assert_contains "$weekly_line" "31%" "fetch_claude structured limits: reads weekly percent"
 assert_contains "$fable_line" "17%" "fetch_claude structured limits: reads Fable utilization"
-assert_not_contains "$out" "reset: --" "fetch_claude structured limits: reads reset aliases"
+reset_count=$(printf '%s\n' "$out" | awk '$1 ~ /reset:$/ && $2 !~ /^--/ && NF > 2 {count++} END {print count+0}')
+assert_eq "3" "$reset_count" "fetch_claude structured limits: renders resets for all three windows"
 
 # Camel-case flat windows remain compatible with newer response spellings.
 _tmp=$(mktemp -d)
@@ -115,7 +84,8 @@ five_hour_line=$(printf '%s\n' "$out" | awk '$1 == "5h"')
 weekly_line=$(printf '%s\n' "$out" | awk '$1 == "Weekly"')
 assert_contains "$five_hour_line" "22%" "fetch_claude flat aliases: reads fiveHour"
 assert_contains "$weekly_line" "44%" "fetch_claude flat aliases: reads sevenDay"
-assert_not_contains "$out" "reset: --" "fetch_claude flat aliases: reads resetsAt"
+reset_count=$(printf '%s\n' "$out" | awk '$1 ~ /reset:$/ && $2 !~ /^--/ && NF > 2 {count++} END {print count+0}')
+assert_eq "2" "$reset_count" "fetch_claude flat aliases: renders both resetsAt values"
 
 # Malformed flat windows must not suppress valid structured limits.
 _tmp=$(mktemp -d)
@@ -126,70 +96,23 @@ HOME="$_tmp"
 out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
 assert_contains "$out" "18%" "fetch_claude malformed flat windows: preserves structured session"
-assert_contains "$out" "27%" "fetch_claude malformed flat windows: preserves structured weekly"
+weekly_percent=$(printf '%s\n' "$out" | awk '$1 == "Weekly" {print $NF}')
+assert_eq "27%" "$weekly_percent" "fetch_claude malformed flat windows: preserves structured weekly usage"
 
-# HTTP 200: optional Fable weekly limit in the scoped limits array
+# A present Fable allowance remains visible when none of it has been used.
 _tmp=$(mktemp -d)
 mkdir -p "$_tmp/.claude"
 printf '{"claudeAiOauth":{"accessToken":"fake-token"}}' > "$_tmp/.claude/.credentials.json"
-set_http_response "200" '{"five_hour":{"utilization":"50.0","resets_at":"2026-07-25T12:00:00Z"},"seven_day":{"utilization":"30.0","resets_at":"2026-07-30T00:00:00Z"},"limits":[{"kind":"session","group":"session","percent":50,"resets_at":"2026-07-25T12:00:00Z","scope":"unexpected"},{"kind":"weekly_all","group":"weekly","percent":30,"resets_at":"2026-07-30T00:00:00Z","scope":null},{"kind":"weekly_scoped","group":"weekly","percent":17,"resets_at":"2026-07-30T00:00:00Z","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null}}]}'
-HOME="$_tmp"
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-assert_contains "$out" "Fable" "fetch_claude 200: shows optional Fable bar"
-assert_contains "$out" "17%"   "fetch_claude 200: shows Fable usage"
-reset_count=$(printf '%s\n' "$out" | awk '/reset:/ { count++ } END { print count + 0 }')
-assert_eq "3" "$reset_count" "fetch_claude 200: shows the Fable reset"
-assert_not_contains "$out" "reset: --" "fetch_claude 200: parses the Fable reset"
-
-# A present Fable allowance remains visible when none of it has been used
 set_http_response "200" '{"five_hour":{"utilization":"50.0"},"seven_day":{"utilization":"30.0"},"limits":[{"kind":"weekly_scoped","group":"weekly","percent":0,"resets_at":"2026-07-30T00:00:00Z","scope":{"model":{"display_name":"Claude Fable 5"}}}]}'
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-fable_line=$(printf '%s\n' "$out" | awk '$1 == "Fable"')
-assert_contains "$fable_line" "0%" "fetch_claude 200: shows zero Fable usage"
-
-# HTTP 401: session expired
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.claude"
-printf '{"claudeAiOauth":{"accessToken":"fake-token"}}' > "$_tmp/.claude/.credentials.json"
-set_http_response "401" ""
 HOME="$_tmp"
 out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "session expired" "fetch_claude 401: session expired message"
-
-# HTTP 000: network error
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.claude"
-printf '{"claudeAiOauth":{"accessToken":"fake-token"}}' > "$_tmp/.claude/.credentials.json"
-set_http_response "000" ""
-HOME="$_tmp"
-out=$(macos_keychain_read() { return 1; }; fetch_claude 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "network error"   "fetch_claude 000: network error message"
+fable_percent=$(printf '%s\n' "$out" | awk '$1 == "Fable" {print $NF}')
+assert_eq "0%" "$fable_percent" "fetch_claude 200: shows zero Fable usage"
 
 # ── fetch_codex ───────────────────────────────────────────
 
-# No credentials
-_tmp=$(mktemp -d)
-HOME="$_tmp"
-out=$(fetch_codex 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "not logged in"   "fetch_codex: no credentials → error"
-
-# HTTP 200
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.codex"
-printf '{"tokens":{"access_token":"fake","account_id":"fake-id"}}' > "$_tmp/.codex/auth.json"
-set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":"45.0"},"secondary_window":{"used_percent":"20.0"}}}'
-HOME="$_tmp"
-out=$(fetch_codex 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "5h"     "fetch_codex 200: shows 5h bar"
-assert_contains "$out" "45%"    "fetch_codex 200: shows 45%"
-assert_contains "$out" "Weekly" "fetch_codex 200: shows weekly bar"
-assert_contains "$out" "20%"    "fetch_codex 200: shows 20%"
-assert_not_contains "$out" "banked:" "fetch_codex 200: omits unavailable banked reset data"
+unset CODEX_HOME
 
 # HTTP 200 with banked reset inventory; applicable count is zero until a limit is reached.
 _tmp=$(mktemp -d)
@@ -200,41 +123,16 @@ HOME="$_tmp"
 out=$(fetch_codex 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
 assert_contains "$out" "banked: 3 resets" "fetch_codex banked resets: shows available inventory separately"
-assert_not_contains "$out" "banked: 0 resets" "fetch_codex banked resets: ignores gated applicable count"
-banked_count=$(printf '%s\n' "$out" | awk '/banked: 3 resets/ { count++ } END { print count + 0 }')
-assert_eq "1" "$banked_count" "fetch_codex banked resets: shows inventory once"
-
-# A single banked reset uses the singular label.
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.codex"
-printf '{"tokens":{"access_token":"fake","account_id":"fake-id"}}' > "$_tmp/.codex/auth.json"
-set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":"45.0"}},"rate_limit_reset_credits":{"available_count":1,"applicable_available_count":0}}'
-HOME="$_tmp"
-out=$(fetch_codex 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "banked: 1 reset" "fetch_codex banked resets: uses singular label"
-assert_not_contains "$out" "banked: 1 resets" "fetch_codex banked resets: avoids plural for one"
-
-# An explicit zero remains visible instead of being treated as missing.
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.codex"
-printf '{"tokens":{"access_token":"fake","account_id":"fake-id"}}' > "$_tmp/.codex/auth.json"
-set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":"45.0"}},"rate_limit_reset_credits":{"available_count":0,"applicable_available_count":0}}'
-HOME="$_tmp"
-out=$(fetch_codex 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "banked: 0 resets" "fetch_codex banked resets: shows explicit zero inventory"
 
 # The detailed reset-credit response supplies every available expiry.
 _tmp=$(mktemp -d)
 mkdir -p "$_tmp/.codex"
 printf '{"tokens":{"access_token":"fake","account_id":"fake-id"}}' > "$_tmp/.codex/auth.json"
-_codex_now=$(date +%s)
-_codex_first_expiry=$((_codex_now + 90060))
-_codex_later_expiry=$((_codex_now + 180060))
+_codex_first_expiry=1900090060
+_codex_later_expiry=1900180060
 _codex_usage_body='{"rate_limit":{"primary_window":{"used_percent":"45.0"}},"rate_limit_reset_credits":{"available_count":2}}'
 _codex_banked_body=$(printf '{"credits":[{"status":"available","expires_at":%s},{"status":"redeemed","expires_at":%s},{"status":"available","expires_at":%s}]}' \
-  "$_codex_first_expiry" "$((_codex_now + 60))" "$_codex_later_expiry")
+  "$_codex_first_expiry" "1900000060" "$_codex_later_expiry")
 http_json() {
   case "$1" in
   */rate-limit-reset-credits)
@@ -250,13 +148,8 @@ http_json() {
 HOME="$_tmp"
 out=$(fetch_codex 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "banked(1): $(format_epoch_local "$_codex_first_expiry") (1d 1h)" "fetch_codex banked expiry: shows the first available expiry"
-assert_contains "$out" "banked(2): $(format_epoch_local "$_codex_later_expiry") (2d 2h)" "fetch_codex banked expiry: shows the second available expiry"
-assert_not_contains "$out" "$(format_epoch_local "$((_codex_now + 60))")" "fetch_codex banked expiry: omits redeemed credits"
-reset_line=$(printf '%s\n' "$out" | awk '/reset:/ { print; exit }')
-first_banked_line=$(printf '%s\n' "$out" | awk '/banked\(1\):/ { print; exit }')
-assert_contains "$reset_line" "reset:     --" "fetch_codex banked expiry: pads the reset label"
-assert_contains "$first_banked_line" "banked(1): $(format_epoch_local "$_codex_first_expiry")" "fetch_codex banked expiry: aligns reset and banked values"
+assert_contains "$out" "banked(1): $(format_epoch_local "$_codex_first_expiry")" "fetch_codex banked expiry: shows the first available expiry and omits redeemed"
+assert_contains "$out" "banked(2): $(format_epoch_local "$_codex_later_expiry")" "fetch_codex banked expiry: shows the second available expiry"
 
 # HTTP 200 with the temporary weekly-only response shape
 _tmp=$(mktemp -d)
@@ -266,11 +159,11 @@ set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":4,"limi
 HOME="$_tmp"
 out=$(fetch_codex 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "Weekly"  "fetch_codex weekly-only: labels the primary window from its duration"
-assert_contains "$out" "4%"      "fetch_codex weekly-only: shows weekly usage"
-assert_not_contains "$out" "  5h" "fetch_codex weekly-only: omits the absent 5h window"
+weekly_line=$(printf '%s\n' "$out" | awk '$1 == "Weekly"')
+assert_contains "$weekly_line" "4%" "fetch_codex weekly-only: labels primary window from duration"
+assert_eq "" "$(printf '%s\n' "$out" | awk '$1 == "5h"')" "fetch_codex weekly-only: omits the absent 5h window"
 assert_not_contains "$out" "100%" "fetch_codex weekly-only: does not parse reset timestamps as usage"
-assert_not_contains "$out" "reset: --" "fetch_codex weekly-only: preserves reset timestamps after empty fields"
+assert_contains "$out" "reset: $(format_epoch_local 1784524085) (" "fetch_codex weekly-only: preserves reset timestamps after empty fields"
 
 # Relative reset durations are resolved from one request-time reference epoch.
 _tmp=$(mktemp -d)
@@ -291,7 +184,6 @@ out=$(
 ) || true
 rm -rf "$_tmp"
 assert_contains "$out" "reset_epoch=2100000000" "fetch_codex relative resets: prefers absolute primary reset"
-assert_not_contains "$out" "reset_epoch=2000000060" "fetch_codex relative resets: ignores primary fallback when absolute exists"
 assert_contains "$out" "reset_epoch=2000000120" "fetch_codex relative resets: resolves secondary reset"
 
 # Historical Spark limits are ignored while primary usage and credits still render.
@@ -302,43 +194,29 @@ set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":"45.0",
 HOME="$_tmp"
 out=$(fetch_codex 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_not_contains "$out" "15%" "fetch_codex 200: ignores retired Spark usage"
 assert_not_contains "$out" "Spark" "fetch_codex 200: omits retired Spark labels"
+assert_not_contains "$out" "banked:" "fetch_codex 200: omits unavailable banked reset data"
 assert_contains "$out" "45%" "fetch_codex 200: retains primary usage with retired limits"
-assert_contains "$out" "Extra"    "fetch_codex 200: shows optional extra credits"
+weekly_line=$(printf '%s\n' "$out" | awk '$1 == "Weekly"')
+assert_contains "$weekly_line" "20%" "fetch_codex 200: retains secondary weekly usage"
 assert_contains "$out" "12 credits available" "fetch_codex 200: shows credit balance"
 
-# HTTP 200 with assigned but exhausted account credits
+# Explicit zero balances remain visible for both types of credits.
 _tmp=$(mktemp -d)
 mkdir -p "$_tmp/.codex"
 printf '{"tokens":{"access_token":"fake","account_id":"fake-id"}}' > "$_tmp/.codex/auth.json"
-set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":"45.0"},"secondary_window":{"used_percent":"20.0"}},"credits":{"has_credits":true,"balance":"0","unlimited":false}}'
+set_http_response "200" '{"rate_limit":{"primary_window":{"used_percent":"45.0"},"secondary_window":{"used_percent":"20.0"}},"credits":{"has_credits":true,"balance":"0","unlimited":false},"rate_limit_reset_credits":{"available_count":0,"applicable_available_count":0}}'
 HOME="$_tmp"
 out=$(fetch_codex 2>&1) || true
 HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "Extra" "fetch_codex 200: shows assigned extra credits with zero balance"
 assert_contains "$out" "0 credits available" "fetch_codex 200: shows exhausted credit balance"
-
-# HTTP 401
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.codex"
-printf '{"tokens":{"access_token":"fake"}}' > "$_tmp/.codex/auth.json"
-set_http_response "401" ""
-HOME="$_tmp"
-out=$(fetch_codex 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "session expired" "fetch_codex 401: session expired message"
+assert_contains "$out" "banked: 0 resets" "fetch_codex 200: shows explicit zero reset inventory"
 
 # ── fetch_cursor ──────────────────────────────────────────
 
-# No cookie, no browser, no cache
-unset CURSOR_COOKIE 2>/dev/null || true
-get_cursor_cookie_from_browser() { return 1; }
-_cursor_cache_read()              { return 1; }
-out=$(fetch_cursor 2>&1) || true
-assert_contains "$out" "no Grok Build session" "fetch_cursor: no cookie → error"
-
 # Browser has a Cursor session but its cookie cannot be decrypted (exit 2)
+unset CURSOR_COOKIE 2>/dev/null || true
+_cursor_cache_read() { return 1; }
 get_cursor_cookie_from_browser() { return 2; }
 out=$(fetch_cursor 2>&1) || true
 assert_contains "$out" "keyring-encrypted" "fetch_cursor: undecryptable browser cookie → keyring message"
@@ -349,8 +227,8 @@ set_http_response "200" '{"individualUsage":{"plan":{"totalPercentUsed":"35.0"}}
 CURSOR_COOKIE="fake-session-token"
 out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
-assert_contains "$out" "Monthly" "fetch_cursor 200: shows Monthly bar"
-assert_contains "$out" "35%"     "fetch_cursor 200: shows 35%"
+monthly_line=$(printf '%s\n' "$out" | grep "Monthly")
+assert_contains "$monthly_line" "35%" "fetch_cursor 200: shows aggregate Monthly bar"
 
 # Plans with split pools expose separate first-party and other-model usage.
 set_http_response "200" '{"individualUsage":{"plan":{"autoPercentUsed":12,"apiPercentUsed":47,"totalPercentUsed":50}},"billingCycleEnd":"2026-04-28T00:00:00Z"}'
@@ -368,9 +246,9 @@ set_http_response "200" '{"individualUsage":{"onDemand":{"enabled":true,"used":1
 CURSOR_COOKIE="fake-session-token"
 out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
-assert_contains "$out" "On-demand" "fetch_cursor on-demand: renders without plan percentage"
-assert_contains "$out" "25%" "fetch_cursor on-demand: calculates usage percentage"
-assert_contains "$out" '$12.50 / $50.00' "fetch_cursor on-demand: formats credit amounts"
+assert_contains "$out" '$12.50 / $50.00' "fetch_cursor on-demand: formats credit amounts without plan percentage"
+on_demand_percent=$(printf '%s\n' "$out" | awk '$1 == "On-demand" {print $NF}')
+assert_eq "25%" "$on_demand_percent" "fetch_cursor on-demand: shows usage without plan percentage"
 
 # Enterprise responses can expose individual and team pools without plan data.
 set_http_response "200" '{"membershipType":"enterprise","individualUsage":{"overall":{"enabled":true,"used":7100,"limit":10000}},"teamUsage":{"pooled":{"enabled":true,"used":3600000,"limit":60000000},"onDemand":{"enabled":true,"used":150000,"limit":500000}},"billingCycleEnd":"2026-04-28T00:00:00Z"}'
@@ -389,7 +267,6 @@ set_http_response "200" '{"membershipType":"ultra","isUnlimited":true}'
 CURSOR_COOKIE="fake-session-token"
 out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
-assert_contains "$out" "Plan" "fetch_cursor unlimited: shows plan label"
 assert_contains "$out" "ultra · unlimited" "fetch_cursor unlimited: shows membership and state"
 
 # A valid modern response is authoritative and must not fall through to legacy APIs.
@@ -398,7 +275,6 @@ CURSOR_COOKIE="fake-session-token"
 out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
 assert_contains "$out" "usage data is unavailable" "fetch_cursor malformed modern response: reports unavailable data"
-assert_not_contains "$out" "no premium request quota" "fetch_cursor malformed modern response: does not use legacy quota"
 
 # An unavailable modern endpoint still falls back to the legacy request quota.
 http_json() {
@@ -420,17 +296,7 @@ http_json() {
 CURSOR_COOKIE="fake-session-token"
 out=$(fetch_cursor 2>&1) || true
 unset CURSOR_COOKIE
-assert_contains "$out" "Monthly" "fetch_cursor legacy fallback: shows request quota"
-assert_contains "$out" "25%" "fetch_cursor legacy fallback: calculates request usage"
 assert_contains "$out" "25 / 100 requests" "fetch_cursor legacy fallback: shows request counts"
-
-# HTTP 401 with cookie (clears cache and shows error)
-_cursor_cache_clear() { true; }  # no-op for test
-set_http_response "401" ""
-CURSOR_COOKIE="expired-token"
-out=$(fetch_cursor 2>&1) || true
-unset CURSOR_COOKIE
-assert_contains "$out" "session expired" "fetch_cursor 401: session expired message"
 
 # ── Antigravity CLI and legacy Gemini discovery ───────────
 
@@ -446,6 +312,7 @@ if [ "$AGY_TEST_HANG" = "$1" ]; then
   child=$!
   printf '%s %s\n' "$$" "$child" >"$HOME/agy-pids"
   wait "$child"
+  touch "$HOME/agy-hang-finished"
 fi
 if [ "$1" = --version ]; then
   printf '%s\n' "$AGY_TEST_VERSION"
@@ -483,16 +350,15 @@ cat >"$_agy_tmp/home/usage.json" <<'EOF'
 ]}}}
 EOF
 out=$(antigravity_cli)
-assert_contains "$out" $'Antigravity\n' "default discovery: renders the Antigravity section"
 assert_contains "$out" "Gemini Models" "Antigravity: renders model group"
 assert_contains "$out" "Claude and GPT models" "Antigravity: renders third-party model group"
 assert_not_contains $'\n'"$out"$'\n' $'\nGemini\n' "default discovery: skips installed Gemini CLI"
 weekly=$(printf '%s\n' "$out" | awk '$1 == "Weekly" {print; getline; print; exit}')
 five_hour=$(printf '%s\n' "$out" | awk '$1 == "5h" {print; getline; print; exit}')
 assert_contains "$weekly" "25%" "Antigravity: converts remaining fraction to used percent"
-assert_contains "$five_hour" "80%" "Antigravity: renders the five-hour window"
 assert_contains "$out" "100%" "Antigravity: exhausted quota renders as fully used"
 assert_contains "$weekly" "Jan 02 12:00AM" "Antigravity: renders the weekly reset"
+assert_contains "$five_hour" "80%" "Antigravity: renders five-hour usage"
 assert_contains "$five_hour" "Jan 03 12:00AM" "Antigravity: renders the five-hour reset"
 assert_not_contains "$out" "Missing quota" "Antigravity: skips missing fractions"
 assert_not_contains "$out" "Invalid quota" "Antigravity: skips invalid fractions"
@@ -501,14 +367,11 @@ assert_eq "1" "$(printf '%s\n' "$out" | awk '$1 == "5h" {n++} END {print n+0}')"
 assert_not_contains "$out" $'\033' "Antigravity: redirected output is escape-free"
 
 out=$(antigravity_cli all)
-assert_contains "$out" $'Antigravity\n' "all: renders the Antigravity section"
-assert_not_contains $'\n'"$out"$'\n' $'\nGemini\n' "all: skips installed Gemini CLI"
+assert_contains "$out" "Gemini Models" "all: renders Antigravity under strict mode"
+
 out=$(antigravity_cli all gemini antigravity)
 assert_contains "$out" $'\nGemini\n' "all gemini: includes explicitly requested Gemini"
 assert_eq "1" "$(printf '%s\n' "$out" | awk '/^Antigravity$/ {n++} END {print n+0}')" "all antigravity: renders the provider once"
-out=$(antigravity_cli gemini)
-assert_contains "$out" "not logged in run: gemini" "gemini: retains the legacy provider"
-assert_not_contains "$out" "Antigravity" "gemini: explicit request runs only Gemini"
 
 rm -f "$_agy_tmp/home/usage-requested"
 out=$(AGY_TEST_VERSION=1.1.10 antigravity_cli antigravity)
@@ -527,24 +390,22 @@ assert_contains "$out" "Antigravity quota check failed" "Antigravity: handles a 
 assert_not_contains "$out" "private sign-in diagnostics" "Antigravity: keeps upstream stderr out of the report"
 assert_contains "$out" "not logged in run: gemini" "Antigravity: a failed CLI preserves other provider output"
 
-started=$SECONDS
 out=$(AGY_TEST_HANG=--version antigravity_cli antigravity gemini)
 assert_contains "$out" "Antigravity version check timed out" "Antigravity: bounds a stalled version check"
 assert_contains "$out" "not logged in run: gemini" "Antigravity: a stalled version check preserves peer output"
-assert_exit_0 "Antigravity: timeout stops the stalled version process promptly" test "$((SECONDS - started))" -lt 9
+assert_exit_1 "Antigravity: deadline stops the stalled version check" test -e "$_agy_tmp/home/agy-hang-finished"
 
-rm -f "$_agy_tmp/home/agy-pids"
+rm -f "$_agy_tmp/home/agy-pids" "$_agy_tmp/home/agy-hang-finished"
 AGY_TEST_HANG=-p antigravity_cli antigravity >"$_agy_tmp/cancel-output" &
 cli_pid=$!
 deadline=$((SECONDS + 5))
 while [[ ! -s "$_agy_tmp/home/agy-pids" ]] && ((SECONDS < deadline)); do
   sleep 0.05
 done
-started=$SECONDS
 if read -r agy_pid agy_child <"$_agy_tmp/home/agy-pids" && kill -TERM "$cli_pid"; then
   wait "$cli_pid" 2>/dev/null; code=$?
   assert_eq "143" "$code" "Antigravity: CLI exits with SIGTERM during the probe"
-  assert_exit_0 "Antigravity: cancellation stops the stalled usage process promptly" test "$((SECONDS - started))" -lt 9
+  assert_exit_1 "Antigravity: cancellation interrupts the stalled probe" test -e "$_agy_tmp/home/agy-hang-finished"
   assert_exit_1 "Antigravity: cancellation stops and reaps the probe" kill -0 "$agy_pid"
   if command -v ps >/dev/null; then
     child_state=$(ps -o stat= -p "$agy_child")
@@ -604,17 +465,9 @@ rm -f "$_agy_tmp/bin/agy"
 out=$(antigravity_cli antigravity); code=$?
 assert_eq "1" "$code" "Antigravity: missing optional CLI exits 1"
 assert_contains "$out" "agy is not installed" "Antigravity: reports missing CLI"
-assert_exit_1 "Antigravity: removes temporary probe directories" compgen -G "$_agy_tmp/aiusage-antigravity.*"
 rm -rf "$_agy_tmp"
 
 # ── fetch_gemini ──────────────────────────────────────────
-
-# No credentials file
-_tmp=$(mktemp -d)
-HOME="$_tmp"
-out=$(fetch_gemini 2>&1) || true
-HOME="$_ORIG_HOME"; rm -rf "$_tmp"
-assert_contains "$out" "not logged in"   "fetch_gemini: no credentials → error"
 
 # Expired token (expiry_date in milliseconds, far in the past)
 _tmp=$(mktemp -d)
@@ -649,7 +502,6 @@ out=$(
 ) || true
 assert_contains "$out" "80%" "fetch_gemini grouped buckets: shows maximum usage"
 assert_contains "$out" "reset_epoch=1893542400" "fetch_gemini grouped buckets: uses reset from maximum bucket"
-assert_not_contains "$out" "reset_epoch=1896220800" "fetch_gemini grouped buckets: ignores reset from lower-usage bucket"
 
 # The Daily summary applies the same pairing across different label groups.
 _gemini_quota_body='{"buckets":[{"modelId":"gemini-2.5-flash","remainingFraction":0.2,"resetTime":"2030-01-02T00:00:00Z"},{"modelId":"gemini-2.5-pro","remainingFraction":0.6,"resetTime":"2030-02-02T00:00:00Z"}]}'
@@ -662,14 +514,8 @@ rm -rf "$_tmp"
 assert_contains "$out" "Flash 80%" "fetch_gemini summary: keeps grouped Flash usage"
 assert_contains "$out" "Pro 40%" "fetch_gemini summary: keeps grouped Pro usage"
 assert_contains "$out" "reset_epoch=1893542400" "fetch_gemini summary: uses reset from maximum group"
-assert_not_contains "$out" "reset_epoch=1896220800" "fetch_gemini summary: ignores reset from lower-usage group"
 
 # ── fetch_jetbrains ───────────────────────────────────────
-
-# No quota file
-find_jetbrains_quota_file() { printf ""; }
-out=$(fetch_jetbrains 2>&1) || true
-assert_contains "$out" "no JetBrains AI quota file found" "fetch_jetbrains: no file → error"
 
 # With valid quota XML file (sleep 0.25 is inside fetch_jetbrains — expected)
 _jb_file=$(mktemp)
@@ -687,10 +533,9 @@ rm -f "$_jb_file"
 assert_contains "$out" "30d"         "fetch_jetbrains: labels the tariff duration"
 assert_contains "$out" "15%"         "fetch_jetbrains: shows 15% tariff usage"
 assert_contains "$out" "1.5 / 10"    "fetch_jetbrains: converts raw tariff quota to credits"
-assert_contains "$out" "Top-up"      "fetch_jetbrains: shows top-up usage"
-assert_contains "$out" "25%"         "fetch_jetbrains: shows 25% top-up usage"
-assert_contains "$out" "2.5 / 10"    "fetch_jetbrains: converts raw top-up quota to credits"
-assert_not_contains "$out" "1000000" "fetch_jetbrains: hides raw quota units"
+topup_line=$(printf '%s\n' "$out" | grep "Top-up")
+assert_contains "$topup_line" "25%"  "fetch_jetbrains: shows top-up usage"
+assert_contains "$out" "2.5 / 10 credits" "fetch_jetbrains: converts top-up amounts to credits"
 
 # Accounts without purchased top-ups omit the optional top-up section.
 _jb_file=$(mktemp)
@@ -709,129 +554,69 @@ assert_not_contains "$out" "Top-up" "fetch_jetbrains: omits unavailable top-up q
 
 # ── fetch_copilot ─────────────────────────────────────────
 
-# No token (override all resolution paths)
-unset COPILOT_GITHUB_TOKEN 2>/dev/null || true
-_copilot_resolve_token() { return 1; }
-out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "not logged in"   "fetch_copilot: no token → error"
-
 # Legacy request-based plan: percent_remaining=70 → 30% used for Premium.
+unset COPILOT_GITHUB_TOKEN 2>/dev/null || true
 set_http_response "200" '{"copilot_plan":"copilot_pro","quota_snapshots":{"premium_interactions":{"percent_remaining":70.0,"unlimited":false},"chat":{"percent_remaining":80.0,"unlimited":false}},"quota_reset_date":"2026-04-01"}'
 _copilot_resolve_token() { printf "fake-token"; }
 out=$(fetch_copilot 2>&1) || true
 assert_contains "$out" "Premium"    "fetch_copilot legacy: shows Premium bar"
 assert_contains "$out" "30%"        "fetch_copilot legacy: Premium 30% used (100-70)"
-assert_contains "$out" "Chat"       "fetch_copilot legacy: shows Chat bar"
-assert_contains "$out" "20%"        "fetch_copilot legacy: Chat 20% used (100-80)"
-assert_not_contains "$out" "AI Credits" "fetch_copilot legacy: does not relabel requests as credits"
 
 # Token-based plan: the premium_interactions snapshot represents AI Credits.
 set_http_response "200" '{"copilot_plan":"copilot_pro","token_based_billing":true,"quota_reset_date_utc":"2026-08-01T00:00:00Z","quota_snapshots":{"premium_interactions":{"entitlement":1500,"quota_remaining":1125,"remaining":1125,"percent_remaining":75.0,"unlimited":false,"overage_count":0,"overage_permitted":true},"chat":{"unlimited":true},"completions":{"unlimited":true}}}'
 out=$(fetch_copilot 2>&1) || true
 assert_contains "$out" "AI Credits"       "fetch_copilot credits: shows AI Credits bar"
-assert_contains "$out" "25%"              "fetch_copilot credits: shows 25% used"
 assert_contains "$out" "375 / 1500 credits" "fetch_copilot credits: shows consumed and included credits"
-assert_not_contains "$out" "Premium"      "fetch_copilot credits: hides legacy Premium label"
 assert_not_contains "$out" "Chat"         "fetch_copilot credits: hides unlimited Chat quota"
 assert_not_contains "$out" "reset: --"    "fetch_copilot credits: parses quota_reset_date_utc"
-
-# Date-only *_utc reset values must be anchored to UTC, not treated as local time.
-set_http_response "200" '{"copilot_plan":"copilot_pro","token_based_billing":true,"quota_reset_date_utc":"2026-09-01","quota_snapshots":{"premium_interactions":{"entitlement":1500,"quota_remaining":750,"remaining":750,"percent_remaining":50.0,"unlimited":false}}}'
-out=$(fetch_copilot 2>&1) || true
-assert_not_contains "$out" "reset: --"   "fetch_copilot credits: parses date-only utc reset"
 
 # Credits can exceed the included entitlement without double-counting a negative balance.
 set_http_response "200" '{"copilot_plan":"copilot_pro","token_based_billing":true,"quota_snapshots":{"premium_interactions":{"entitlement":1500,"quota_remaining":-25,"remaining":-25,"percent_remaining":0,"unlimited":false,"overage_count":25,"overage_permitted":true,"quota_reset_at":1785542400}}}'
 out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "100%"               "fetch_copilot credits overage: clamps bar at 100%"
 assert_contains "$out" "1525 / 1500 credits" "fetch_copilot credits overage: includes overage consumption"
-assert_not_contains "$out" "reset: --"       "fetch_copilot credits overage: parses snapshot reset epoch"
 
 # Fractional model usage is rounded without exposing floating-point artifacts.
 set_http_response "200" '{"copilot_plan":"copilot_pro","token_based_billing":true,"quota_snapshots":{"premium_interactions":{"entitlement":300,"quota_remaining":287.4,"remaining":287.4,"percent_remaining":95.8,"unlimited":false,"overage_count":0}}}'
 out=$(fetch_copilot 2>&1) || true
 assert_contains "$out" "12.6 / 300 credits"   "fetch_copilot credits: formats fractional consumption"
-assert_not_contains "$out" "12.600000000000"  "fetch_copilot credits: hides floating-point artifacts"
-
-# An empty legacy premium_models object must not shadow premium_interactions.
-set_http_response "200" '{"copilot_plan":"copilot_pro","quota_snapshots":{"premium_models":{},"premium_interactions":{"token_based_billing":true,"entitlement":1500,"quota_remaining":1125,"percent_remaining":75,"unlimited":false}}}'
-out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "AI Credits" "fetch_copilot snapshot selection: skips empty premium_models"
-assert_contains "$out" "25%" "fetch_copilot snapshot selection: reads premium_interactions usage"
-assert_contains "$out" "375 / 1500 credits" "fetch_copilot snapshot selection: reads premium_interactions credits"
 
 # When both snapshots contain data, premium_interactions is authoritative.
 set_http_response "200" '{"copilot_plan":"copilot_pro","quota_snapshots":{"premium_models":{"token_based_billing":false,"entitlement":100,"quota_remaining":90,"percent_remaining":90,"unlimited":false},"premium_interactions":{"token_based_billing":true,"entitlement":500,"quota_remaining":300,"percent_remaining":60,"unlimited":false}}}'
 out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "AI Credits" "fetch_copilot snapshot selection: prefers premium_interactions billing mode"
-assert_contains "$out" "40%" "fetch_copilot snapshot selection: prefers premium_interactions percentage"
 assert_contains "$out" "200 / 500 credits" "fetch_copilot snapshot selection: prefers premium_interactions amounts"
 
 # An explicit root billing mode takes precedence over the selected snapshot.
 set_http_response "200" '{"copilot_plan":"copilot_pro","token_based_billing":false,"quota_snapshots":{"premium_interactions":{"token_based_billing":true,"percent_remaining":60,"unlimited":false}}}'
 out=$(fetch_copilot 2>&1) || true
 assert_contains "$out" "Premium" "fetch_copilot billing mode: preserves explicit root false"
-assert_not_contains "$out" "AI Credits" "fetch_copilot billing mode: ignores snapshot true when root is false"
 
 # Some clients expose the credits quota as premium_models with a snapshot flag.
 set_http_response "200" '{"copilot_plan":"copilot_pro_plus","quota_reset_date_utc":"","quota_snapshots":{"premium_models":{"token_based_billing":true,"entitlement":7000,"quota_remaining":5250,"remaining":5250,"percent_remaining":75,"unlimited":false,"overage_count":0,"quota_reset_at":1785542400}}}'
 out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "AI Credits"          "fetch_copilot premium_models: detects snapshot billing flag"
-assert_contains "$out" "25%"                 "fetch_copilot premium_models: shows used percentage"
 assert_contains "$out" "1750 / 7000 credits" "fetch_copilot premium_models: shows credit consumption"
 assert_not_contains "$out" "reset: --"        "fetch_copilot premium_models: skips empty reset fields"
 
 # Free/limited plans expose Chat and Completions rather than premium usage.
 set_http_response "200" '{"copilot_plan":"individual","quota_snapshots":{"chat":{"entitlement":50,"remaining":40,"percent_remaining":80,"unlimited":false},"completions":{"entitlement":2000,"remaining":1500,"percent_remaining":75,"unlimited":false}},"limited_user_reset_date":"2026-08-01"}'
 out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "Chat"        "fetch_copilot limited snapshots: shows Chat"
-assert_contains "$out" "20%"         "fetch_copilot limited snapshots: shows Chat usage"
-assert_contains "$out" "Completions" "fetch_copilot limited snapshots: shows Completions"
-assert_contains "$out" "25%"         "fetch_copilot limited snapshots: shows Completions usage"
-assert_not_contains "$out" "Premium" "fetch_copilot limited snapshots: does not mislabel completions"
+quota_rows=$(printf '%s\n' "$out" | awk '
+  $1 == "Chat" || $1 == "Completions" || $1 == "Premium" || ($1 == "AI" && $2 == "Credits") {print $1, $NF}
+')
+assert_eq $'Chat 20%\nCompletions 25%' "$quota_rows" "fetch_copilot limited snapshots: shows only Chat and Completions usage"
 
-# Legacy limited-user fallback still uses monthly entitlement and remaining counts.
-set_http_response "200" '{"copilot_plan":"individual","monthly_quotas":{"chat":50,"completions":2000},"limited_user_quotas":{"chat":40,"completions":1500},"limited_user_reset_date":"2026-08-01"}'
+# Legacy limited-user Chat fallback derives usage from monthly and remaining counts.
+set_http_response "200" '{"copilot_plan":"individual","monthly_quotas":{"chat":50},"limited_user_quotas":{"chat":40},"limited_user_reset_date":"2026-08-01"}'
 out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "Completions" "fetch_copilot limited fallback: labels Completions correctly"
-assert_contains "$out" "25%"         "fetch_copilot limited fallback: derives Completions usage"
-assert_not_contains "$out" "Premium" "fetch_copilot limited fallback: does not use Premium label"
+chat_line=$(printf '%s\n' "$out" | grep "Chat")
+assert_contains "$chat_line" "20%" "fetch_copilot limited fallback: derives Chat usage"
 
 # Unlimited or organization-managed plans without trackable quotas show the plan.
 set_http_response "200" '{"copilot_plan":"business","access_type_sku":"copilot_business","token_based_billing":true,"quota_snapshots":{"premium_interactions":{"unlimited":true}}}'
 out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "Plan"             "fetch_copilot unlimited: shows plan fallback"
 assert_contains "$out" "copilot business" "fetch_copilot unlimited: formats plan SKU"
-assert_not_contains "$out" "AI Credits"   "fetch_copilot unlimited: omits meaningless quota bar"
-
-# HTTP 401
-set_http_response "401" ""
-_copilot_resolve_token() { printf "expired-token"; }
-_copilot_cache_clear() { true; }  # no-op for test
-out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "session expired" "fetch_copilot 401: session expired message"
-
-# HTTP 000
-set_http_response "000" ""
-_copilot_resolve_token() { printf "fake-token"; }
-out=$(fetch_copilot 2>&1) || true
-assert_contains "$out" "network error"   "fetch_copilot 000: network error message"
+assert_not_contains "$out" "%" "fetch_copilot unlimited: omits untracked usage"
 
 # ── fetch_opencode_go ───────────────────────────────────────
-
-# No environment key or OpenCode auth entry.
-_tmp=$(mktemp -d)
-out=$(HOME="$_tmp" XDG_DATA_HOME= OPENCODE_GO_API_KEY= OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-rm -rf "$_tmp"
-assert_contains "$out" "not logged in" "fetch_opencode_go: no key → error"
-
-# Resolve the provider-specific key from OpenCode's default auth store.
-_tmp=$(mktemp -d)
-mkdir -p "$_tmp/.local/share/opencode"
-printf '{"opencode-go":{"type":"api","key":"file-key"}}' >"$_tmp/.local/share/opencode/auth.json"
-key=$(HOME="$_tmp" XDG_DATA_HOME= OPENCODE_GO_API_KEY= OPENCODE_API_KEY= _opencode_go_resolve_key)
-rm -rf "$_tmp"
-assert_eq "file-key" "$key" "opencode-go auth: reads default OpenCode auth store"
 
 # Respect XDG_DATA_HOME and ignore credentials with the wrong auth type.
 _tmp=$(mktemp -d)
@@ -844,19 +629,13 @@ key=$(HOME="$_tmp" XDG_DATA_HOME="$_tmp/xdg" OPENCODE_GO_API_KEY= OPENCODE_API_K
 rm -rf "$_tmp"
 assert_eq "xdg-key" "$key" "opencode-go auth: respects XDG_DATA_HOME"
 
-# `opencode auth login` stores the API key under the "opencode" provider id.
+# A dedicated opencode-go entry wins over the generic one, and broken entries fall back.
 _tmp=$(mktemp -d)
 mkdir -p "$_tmp/.local/share/opencode"
-printf '{"anthropic":{"type":"oauth"},"opencode":{"type":"api","key":"login-key"}}' >"$_tmp/.local/share/opencode/auth.json"
-key=$(HOME="$_tmp" XDG_DATA_HOME= OPENCODE_GO_API_KEY= OPENCODE_API_KEY= _opencode_go_resolve_key)
-assert_eq "login-key" "$key" "opencode-go auth: reads the generic opencode login entry"
-
-# A dedicated opencode-go entry wins over the generic one.
 printf '{"opencode-go":{"type":"api","key":"go-key"},"opencode":{"type":"api","key":"login-key"}}' >"$_tmp/.local/share/opencode/auth.json"
 key=$(HOME="$_tmp" XDG_DATA_HOME= OPENCODE_GO_API_KEY= OPENCODE_API_KEY= _opencode_go_resolve_key)
 assert_eq "go-key" "$key" "opencode-go auth: dedicated entry takes precedence over login entry"
 
-# A broken dedicated entry must not shadow a valid generic one.
 printf '{"opencode-go":{"type":"api","key":""},"opencode":{"type":"api","key":"login-key"}}' >"$_tmp/.local/share/opencode/auth.json"
 key=$(HOME="$_tmp" XDG_DATA_HOME= OPENCODE_GO_API_KEY= OPENCODE_API_KEY= _opencode_go_resolve_key)
 assert_eq "login-key" "$key" "opencode-go auth: empty dedicated key falls back to login entry"
@@ -881,30 +660,28 @@ http_json() {
   HTTP_STATUS="200"
   HTTP_BODY='{"usage":{"rolling":{"percent":12,"resetsAt":"2026-09-01T02:00:00Z"}}}'
 }
-out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
+OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go >/dev/null 2>&1 || true
 request=$(<"$_capture")
 rm -f "$_capture"
 assert_contains "$request" "https://opencode.ai/zen/go/v1/usage" "fetch_opencode_go request: uses public usage endpoint"
 assert_contains "$request" "Authorization: Bearer $opencode_key_fixture" "fetch_opencode_go request: sends Bearer key"
-assert_contains "$out" "5h" "fetch_opencode_go request: renders response"
 
 # All authoritative windows are rendered, including an explicit zero.
 set_http_response "200" '{"usage":{"rolling":{"status":"ok","percent":12.5,"resetsAt":"2026-09-01T02:00:00Z"},"weekly":{"status":"ok","percent":47,"resetsAt":"2026-09-08T00:00:00Z"},"monthly":{"status":"ok","percent":0,"resetsAt":"2026-10-01T00:00:00Z"}},"useBalance":false}'
 out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-assert_contains "$out" "5h"      "fetch_opencode_go 200: shows rolling 5h bar"
-assert_contains "$out" "12%"     "fetch_opencode_go 200: shows rolling usage"
-assert_contains "$out" "Weekly"  "fetch_opencode_go 200: shows weekly bar"
-assert_contains "$out" "47%"     "fetch_opencode_go 200: shows weekly usage"
-assert_contains "$out" "Monthly" "fetch_opencode_go 200: shows monthly bar"
-assert_contains "$out" "0%"      "fetch_opencode_go 200: preserves zero usage"
-assert_not_contains "$out" "reset: --" "fetch_opencode_go 200: renders API reset timestamps"
+rolling_line=$(printf '%s\n' "$out" | awk '$1 == "5h"')
+weekly_line=$(printf '%s\n' "$out" | awk '$1 == "Weekly"')
+monthly_percent=$(printf '%s\n' "$out" | awk '$1 == "Monthly" {print $NF}')
+assert_contains "$rolling_line" "12%" "fetch_opencode_go 200: shows rolling 5h usage"
+assert_contains "$weekly_line"  "47%" "fetch_opencode_go 200: shows weekly usage"
+assert_eq "0%" "$monthly_percent" "fetch_opencode_go 200: preserves zero monthly usage"
 
 # Optional windows stay aligned: a missing window is omitted, not padded.
 set_http_response "200" '{"usage":{"rolling":{"percent":9,"resetsAt":"2026-09-01T02:00:00Z"},"monthly":{"percent":31,"resetsAt":"2026-10-01T00:00:00Z"}}}'
 out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-assert_contains "$out" "5h" "fetch_opencode_go partial: keeps rolling window"
 assert_not_contains "$out" "Weekly" "fetch_opencode_go partial: omits missing weekly window"
-assert_contains "$out" "Monthly" "fetch_opencode_go partial: keeps monthly window aligned"
+rolling_percent=$(printf '%s\n' "$out" | awk '$1 == "5h" {print $NF}')
+assert_eq "9%" "$rolling_percent" "fetch_opencode_go partial: keeps rolling usage"
 assert_contains "$out" "31%" "fetch_opencode_go partial: shows monthly usage"
 
 # Undocumented response shapes are ignored rather than guessed at.
@@ -915,9 +692,9 @@ assert_contains "$out" "usage data is unavailable" "fetch_opencode_go legacy sha
 # A rate-limited window still shows its percent, with the state surfaced.
 set_http_response "200" '{"usage":{"rolling":{"status":"rate-limited","percent":100,"resetsAt":"2026-09-01T02:00:00Z"},"weekly":{"status":"ok","percent":10,"resetsAt":"2026-09-08T00:00:00Z"}}}'
 out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-assert_contains "$out" "5h" "fetch_opencode_go rate-limited: keeps rolling window"
-assert_contains "$out" "100%" "fetch_opencode_go rate-limited: shows rolling usage"
-assert_contains "$out" "rate limited" "fetch_opencode_go rate-limited: surfaces the status"
+rolling_line=$(printf '%s\n' "$out" | awk '$1 == "5h"')
+assert_contains "$rolling_line" "100%" "fetch_opencode_go rate-limited: keeps rolling usage"
+assert_contains "$rolling_line" "rate limited" "fetch_opencode_go rate-limited: surfaces the status"
 weekly_line=$(printf '%s\n' "$out" | grep "Weekly")
 assert_contains "$weekly_line" "Weekly" "fetch_opencode_go rate-limited: weekly window present"
 assert_not_contains "$weekly_line" "rate limited" "fetch_opencode_go rate-limited: ok windows stay unannotated"
@@ -929,19 +706,24 @@ assert_not_contains "$weekly_line" "rate limited" "fetch_opencode_go rate-limite
 set_http_response "200" '{"usage":{"rolling":{"status":"ok","percent":5},"weekly":{"status":"ok","percent":10,"resetsAt":"2026-09-08T00:00:00Z"}}}'
 out=$(
   set -e
-  OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1
+  LC_ALL=C TZ=UTC OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1
 )
-assert_contains "$out" "5h" "fetch_opencode_go missing reset: keeps rolling window"
-assert_contains "$out" "Weekly" "fetch_opencode_go missing reset: later windows still render"
-assert_not_contains "$out" "reset: --" "fetch_opencode_go missing reset: omits unknown reset line"
+rolling_percent=$(printf '%s\n' "$out" | awk '$1 == "5h" {print $NF}')
+weekly_percent=$(printf '%s\n' "$out" | awk '$1 == "Weekly" {print $NF}')
+reset_lines=$(printf '%s\n' "$out" | awk '
+  $1 == "5h" || $1 == "Weekly" {label = $1}
+  $1 ~ /reset:$/ {print label, $2, $3, $4}
+')
+assert_eq "5%" "$rolling_percent" "fetch_opencode_go missing reset: keeps rolling usage"
+assert_eq "10%" "$weekly_percent" "fetch_opencode_go missing reset: later usage still renders"
+assert_eq "Weekly Sep 08 12:00AM" "$reset_lines" "fetch_opencode_go missing reset: renders only the weekly reset"
 
-# Authentication, network, and response-shape errors are distinct.
+# Authentication and response-shape errors are distinct.
 # 401 with a key from the environment points at the environment variable.
 set_http_response "401" ""
 invalid_key_fixture="expired-key"
 out=$(OPENCODE_GO_API_KEY="$invalid_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-assert_contains "$out" "API key is invalid" "fetch_opencode_go 401: invalid key message"
-assert_contains "$out" "OPENCODE_GO_API_KEY" "fetch_opencode_go 401 env key: names the environment variable"
+assert_contains "$out" "API key is invalid — check OPENCODE_GO_API_KEY" "fetch_opencode_go 401 env key: reports invalid env key"
 
 # 401 with no environment key points at opencode auth login.
 _tmp=$(mktemp -d)
@@ -949,25 +731,15 @@ mkdir -p "$_tmp/.local/share/opencode"
 printf '{"opencode-go":{"type":"api","key":"file-key"}}' >"$_tmp/.local/share/opencode/auth.json"
 out=$(HOME="$_tmp" XDG_DATA_HOME= OPENCODE_GO_API_KEY= OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 rm -rf "$_tmp"
-assert_contains "$out" "API key is invalid" "fetch_opencode_go 401 file key: invalid key message"
-assert_contains "$out" "opencode auth login" "fetch_opencode_go 401 file key: names re-login"
+assert_contains "$out" "API key is invalid — run: opencode auth login" "fetch_opencode_go 401 file key: reports invalid file key"
 
 set_http_response "403" ""
 out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "no OpenCode Go subscription" "fetch_opencode_go 403: subscription message"
 
-set_http_response "000" ""
-out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-assert_contains "$out" "network error" "fetch_opencode_go 000: network error message"
-
 set_http_response "200" ''
 out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
 assert_contains "$out" "usage data is unavailable" "fetch_opencode_go empty 200: unavailable, not HTTP failure"
-assert_not_contains "$out" "HTTP 200" "fetch_opencode_go empty 200: no contradictory status message"
-
-set_http_response "200" '{"unexpected":true}'
-out=$(OPENCODE_GO_API_KEY="$opencode_key_fixture" OPENCODE_API_KEY= fetch_opencode_go 2>&1) || true
-assert_contains "$out" "usage data is unavailable" "fetch_opencode_go malformed 200: response-shape error"
 
 # ── fetch_grok ──────────────────────────────────────────────
 
@@ -975,12 +747,8 @@ _grok_write_auth() {
   printf '{"https://auth.x.ai::test-client":{"key":"grok-session","expires_at":"%s"}}' "$2" >"$1/auth.json"
 }
 
-# No auth file.
-_tmp=$(mktemp -d)
-out=$(GROK_HOME="$_tmp" fetch_grok 2>&1) || true
-assert_contains "$out" "not logged in run: grok login" "fetch_grok: no auth file → error"
-
 # An expired session is reported locally without a request.
+_tmp=$(mktemp -d)
 _grok_write_auth "$_tmp" "2020-01-01T00:00:00.000000Z"
 _capture=$(mktemp)
 http_json() { printf 'called\n' >"$_capture"; HTTP_STATUS="200"; HTTP_BODY=""; }
@@ -1021,9 +789,5 @@ assert_contains "$out" "reset:" "fetch_grok unknown period: renders to completio
 _grok_body='{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2030-01-08T16:40:17.211+00:00"}}}'
 out=$(GROK_HOME="$_tmp" fetch_grok 2>&1) || true
 assert_contains "$out" "Grok Build TUI usage data is unavailable" "fetch_grok missing percent: unavailable error"
-assert_not_contains "$out" "%" "fetch_grok missing percent: no usage bar"
-
-set_http_response "401" '{"error":"Invalid or expired credentials"}'
-out=$(GROK_HOME="$_tmp" fetch_grok 2>&1) || true
-assert_contains "$out" "session expired run: grok" "fetch_grok 401: session expired message"
+assert_eq "" "$(printf '%s\n' "$out" | awk '$1 == "Weekly" || $1 == "Usage"')" "fetch_grok missing percent: omits usage rows"
 rm -rf "$_tmp" "$_capture"

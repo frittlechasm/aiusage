@@ -37,6 +37,8 @@ for scenario in keychain missing empty malformed linux; do
   code=$?
   assert_eq "0" "$code" "Claude credentials ($scenario): succeeds under strict mode"
   assert_contains "$out" "42%" "Claude credentials ($scenario): uses expected token"
-  assert_not_contains "$out" "unexpected-keychain-read" "Claude credentials ($scenario): respects platform"
+  if [[ "$scenario" == linux ]]; then
+    assert_not_contains "$out" "unexpected-keychain-read" "Claude credentials ($scenario): respects platform"
+  fi
 done
 

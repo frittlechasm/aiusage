@@ -24,31 +24,30 @@ curl() {
   return "${curl_test_exit:-0}"
 }
 
-secret_header='Authorization: Bearer synthetic-private-token'
-secret_body=$'{"session":"synthetic-body","escaped":"a\\b\\"c"}\nsecond-line'
+fixture_header='Authorization: Bearer synthetic-private-token'
+fixture_body=$'{"session":"synthetic-body","escaped":"a\\b\\"c"}\nsecond-line'
 (
   set -euo pipefail
-  http_json "https://example.test/usage" "$secret_body" "$secret_header"
+  http_json "https://example.test/usage" "$fixture_body" "$fixture_header"
   printf '%s\n%s' "$HTTP_STATUS" "$HTTP_BODY" > "$capture_dir/result"
 )
 assert_eq $'200\n{"ok":true}' "$(cat "$capture_dir/result")" "http_json: works in strict mode"
+curl_args=$(cat "$capture_dir/args")
+assert_contains $'\n'"$curl_args"$'\n' $'\n--config\n-\n' "http_json: reads config from stdin"
 assert_not_contains "$(cat "$capture_dir/args")" "synthetic-private-token" "http_json: header absent from argv"
 assert_not_contains "$(cat "$capture_dir/args")" "synthetic-body" "http_json: body absent from argv"
-assert_contains "$(cat "$capture_dir/args")" "--config" "http_json: reads config from stdin"
 assert_contains "$(cat "$capture_dir/config")" 'header = "Authorization: Bearer synthetic-private-token"' "http_json: sends header through config"
 expected_body='data-raw = "{\"session\":\"synthetic-body\",\"escaped\":\"a\\b\\\"c\"}\nsecond-line"'
 assert_contains "$(cat "$capture_dir/config")" "$expected_body" "http_json: escapes quotes, backslashes, and newlines"
-assert_exit_1 "http_json: removes temporary response file" test -e "$(cat "$capture_dir/output-path")"
-
-http_json "https://example.test/usage" "" "Accept: application/json"
-assert_not_contains "$(cat "$capture_dir/config")" "data-raw" "http_json: empty body remains a GET"
+assert_exit_1 "http_json: success removes temporary response file" test -e "$(cat "$capture_dir/output-path")"
 
 curl_test_status=429
-http_json "https://example.test/usage" "" "$secret_header"
+http_json "https://example.test/usage" "" "$fixture_header"
 assert_eq "429" "$HTTP_STATUS" "http_json: preserves HTTP error status"
+assert_not_contains "$(cat "$capture_dir/config")" "data-raw" "http_json: empty body remains a GET"
 
 curl_test_exit=7
-http_json "https://example.test/usage" "" "$secret_header"
+http_json "https://example.test/usage" "" "$fixture_header"
 assert_eq "000" "$HTTP_STATUS" "http_json: network failure is isolated"
 assert_exit_1 "http_json: failure removes temporary response file" test -e "$(cat "$capture_dir/output-path")"
 

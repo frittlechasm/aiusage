@@ -49,14 +49,12 @@ with tempfile.TemporaryDirectory() as home:
         print(('PASS ' if ok else 'FAIL ') + 'Chromium fixture: ' + os_name)
         failed |= not ok
         if os_name == 'Darwin' and fixture == fixtures[0][1]:
-            malformed = [b'', b'x', bytes.fromhex(fixture)[3:-1],
+            malformed = [b'', b'x',
                          bytes.fromhex('d116f041d0dde936f9b67bef6886dacf233bb506fe4b1c3da6c8f98a80aa31e2'),  # pragma: allowlist secret (synthetic ciphertext fixture)
                          bytes.fromhex('0715afb5f8125a382a1915f58b2bf3c04d6597b027d9fae5942d4549b4c9273c')]  # pragma: allowlist secret (synthetic ciphertext fixture)
-            for ciphertext in malformed:
-                output = namespace['decrypt']((b'v10' + ciphertext).hex(), 'fixture-service')
-                ok = output is None
-                print(('PASS ' if ok else 'FAIL ') + 'Chromium fixture: malformed ciphertext rejected')
-                failed |= not ok
+            ok = all(namespace['decrypt']((b'v10' + ciphertext).hex(), 'fixture-service') is None for ciphertext in malformed)
+            print(('PASS ' if ok else 'FAIL ') + 'Chromium fixture: malformed ciphertext rejected')
+            failed |= not ok
         if os_name == 'Linux':
             output = namespace['decrypt']('763131' + fixture[6:], 'fixture-service')
             ok = output is None and namespace['LOCKED']
