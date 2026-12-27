@@ -37,7 +37,11 @@ By default this installs to `~/.local/bin` on macOS/Linux/WSL and `%LOCALAPPDATA
 curl -q -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/install.sh | sh -s -- --dir "$HOME/bin"
 ```
 
+For an install from a checkout without editing your shell profile, run `sh install.sh --source ./aiusage --no-path-update`.
+
 ## Usage
+
+Use `aiusage` on `PATH` after installation or `./aiusage` from the repository root.
 
 ```bash
 ./aiusage                         # auto-detect providers
@@ -50,12 +54,18 @@ curl -q -fsSL https://raw.githubusercontent.com/frittlechasm/aiusage/main/instal
 ./aiusage update                  # update to the latest GitHub release
 ```
 
+With no arguments or `all`, the CLI checks detected providers. Named requests skip duplicate names.
+Unavailable named providers are reported on stderr. If none are available, the command exits with status 1.
+A zero exit status can still include individual provider errors.
+
+Redirected output omits the loading animation and ANSI colors. Set `NO_COLOR=1` to disable terminal colors.
+
 `aiusage update` checks the latest GitHub release, validates the downloaded script, and atomically replaces the installed script. The install directory must
 be writable by the current user.
 
 ## How it works
 
-- Single self-contained bash script — no build step, no daemon, no framework.
+- Runs as one Bash script with no build step.
 - Reads quota reports or local quota files, or calls provider usage endpoints with existing credentials.
 - On macOS, Claude credentials are read from Keychain first, falling back to `~/.claude/.credentials.json` when no token can be read. Linux uses the
 credentials file.
@@ -105,11 +115,13 @@ browser cookies for Grok Build, and JetBrains quota files.
 
 Tests live in `tests/`. Run `./tests/run_tests` after every change.
 
-- `tests/unit/` — helpers and pure functions (calculations, rendering, formatting, caching, CLI args).
-- `tests/integration/` — `fetch_*` provider functions.
+- `tests/unit/` covers helpers and pure functions (calculations, rendering, formatting, caching, CLI args).
+- `tests/integration/` covers `fetch_*` provider functions.
 
 > [!WARNING]
-> **Security** — treat this as a local utility with access to existing auth state.
+> **Security**
+>
+> Treat this as a local utility with access to existing auth state.
 >
 > - This script reads local auth files, local quota files, and browser cookie stores for Grok Build. Run it only on machines you trust.
 > - On macOS, extracted Grok Build and Copilot credentials are cached in the login Keychain through `security` commands on stdin.
