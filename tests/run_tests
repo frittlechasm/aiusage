@@ -9,7 +9,7 @@ total_skip=0
 matched=0
 
 if (( $# > 1 )); then
-  printf 'Usage: %s [unit/test_name.bash | integration/test_name.bash]\n' "$0" >&2
+  printf 'Usage: %s [unit/test_name.bash | integration/test_name.bash | integration/providers/test_name.bash]\n' "$0" >&2
   exit 2
 fi
 
@@ -17,7 +17,12 @@ if (( $# == 0 )); then
   printf "Running aiusage test suite...\n\n"
 fi
 
-for f in "$dir"/unit/test_*.bash "$dir"/integration/test_*.bash; do
+files=("$dir"/unit/test_*.bash "$dir"/integration/test_*.bash)
+# A full run already reaches these files through test_providers.bash.
+if (( $# == 1 )); then
+  files+=("$dir"/integration/providers/test_*.bash)
+fi
+for f in "${files[@]}"; do
   [[ -f "$f" ]] || continue
   if (( $# == 1 )) && [[ "$f" != "$dir/$1" ]]; then
     continue

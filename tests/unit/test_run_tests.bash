@@ -22,13 +22,47 @@ out=$("$runner" 2>&1)
 assert_eq 1 "$?" "runner: no arguments still runs both directories"
 assert_contains "$out" "Results: 1 passed, 1 failed, 1 skipped" "runner: full suite combines results"
 
+# A provider can run alone, through the provider suite or through the full suite.
+providers="$root/integration/providers"
+mkdir "$providers" || exit 1
+cp "$AIUSAGE_DIR/tests/integration/test_providers.bash" "$root/integration/" || exit 1
+printf 'echo PASS first\n' >"$providers/test_example.bash"
+printf 'echo PASS second\n' >"$providers/test_later.bash"
+
+out=$("$runner" integration/providers/test_example.bash 2>&1)
+assert_eq 0 "$?" "runner: selects a nested provider by exact path"
+assert_contains "$out" "Results: 1 passed, 0 failed" "runner: runs only the requested provider"
+assert_contains "$out" "PASS first" "runner: selects the provider with the matching basename"
+
+out=$("$runner" integration/providers/test_later.bash 2>&1)
+assert_eq 0 "$?" "runner: selects a provider other than the first"
+assert_contains "$out" "PASS second" "runner: runs the second provider"
+assert_not_contains "$out" "PASS first" "runner: skips the first provider"
+
+out=$("$runner" integration/test_providers.bash 2>&1)
+assert_eq 0 "$?" "runner: keeps the combined provider command"
+assert_contains "$out" "Results: 2 passed, 0 failed" "runner: includes all providers"
+
+out=$("$runner" 2>&1)
+assert_contains "$out" "Results: 3 passed, 1 failed, 1 skipped" "runner: counts each provider once in the full suite"
+
+printf 'exit 19\n' >"$providers/test_example.bash"
+out=$("$runner" integration/test_providers.bash 2>&1)
+assert_eq 1 "$?" "runner: a later success cannot hide a provider crash"
+assert_contains "$out" "PASS second" "runner: continues after a provider crash"
+printf 'exit 23\n' >"$providers/test_later.bash"
+out=$("$runner" integration/test_providers.bash 2>&1)
+assert_eq 1 "$?" "runner: fails when both providers crash"
+assert_contains "$out" "test_example.bash exited with status 19" "runner: identifies the first crash"
+assert_contains "$out" "test_later.bash exited with status 23" "runner: identifies the second crash"
+
 printf 'exit 17\n' >"$root/unit/test_example.bash"
 out=$("$runner" unit/test_example.bash 2>&1)
 assert_eq 1 "$?" "runner: nonzero script status fails a single-file run"
 assert_contains "$out" "exited with status 17" "runner: reports the script status"
 
 # A runner could execute a file and then reject the arguments without printing a summary.
-for fixture in "$root"/{unit,integration}/test_example.bash; do
+for fixture in "$root"/{unit,integration}/test_example.bash "$providers"/test_*.bash; do
   printf 'touch %q\n' "$root/ran" >"$fixture" || exit 1
 done
 
@@ -44,5 +78,7 @@ assert_rejected() {
 for selector in '' 'unit/test_missing.bash' 'unit/test_*.bash' 'unit/../unit/test_example.bash'; do
   assert_rejected "$selector"
 done
+assert_rejected 'integration/providers/test_*.bash'
+assert_rejected 'integration/providers/../test_example.bash'
 assert_rejected unit/test_example.bash integration/test_example.bash
 exit "$((_FAIL > 0))"

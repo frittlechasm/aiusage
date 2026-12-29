@@ -108,7 +108,7 @@ browser cookies for Grok Build, and JetBrains quota files.
 1. Verify the quota source and add `fetch_<provider>()` with logged-out, expired-session, and network-error handling as applicable.
 2. Register the provider in `provider_label()`, `provider_fetch_fn()`, `provider_available()`, and `provider_unavailable_message()`.
    Add its identifier to `AUTO_PROVIDERS` for automatic discovery.
-3. Add provider cases in `tests/integration/test_providers.bash` and update the provider notes above.
+3. Add cases in `tests/integration/providers/test_<provider>.bash` and update the provider notes above.
    Use `tests/helpers/mock_setup.bash` for HTTP mocks.
 
 ## Testing
@@ -118,7 +118,8 @@ While editing, you can run one file by passing its exact path relative to `tests
 
 ```bash
 ./tests/run_tests unit/test_rendering.bash
-./tests/run_tests integration/test_providers.bash
+./tests/run_tests integration/providers/test_codex.bash  # Codex only
+./tests/run_tests integration/test_providers.bash        # All providers
 ```
 
 - `tests/unit/` covers helpers and pure functions (calculations, rendering, formatting, caching, CLI args).
