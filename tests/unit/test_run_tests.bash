@@ -7,12 +7,12 @@ trap 'rm -rf "$root"; _test_summary' EXIT
 runner="$root/run_tests"
 cp "$AIUSAGE_DIR/tests/run_tests" "$runner" || exit 1
 mkdir "$root/unit" "$root/integration" || exit 1
-printf 'echo PASS unit\n' >"$root/unit/test_example.bash"
+printf 'echo PASS unit\necho SKIP optional\n' >"$root/unit/test_example.bash"
 printf 'echo FAIL integration\n' >"$root/integration/test_example.bash"
 
 out=$("$runner" unit/test_example.bash 2>&1)
 assert_eq 0 "$?" "runner: selects the unit file by its exact path"
-assert_contains "$out" "Results: 1 passed, 0 failed" "runner: counts only selected tests"
+assert_contains "$out" "Results: 1 passed, 0 failed, 1 skipped" "runner: counts only selected tests"
 
 out=$("$runner" integration/test_example.bash 2>&1)
 assert_eq 1 "$?" "runner: reports a printed failure even when the file exits zero"
@@ -20,7 +20,7 @@ assert_contains "$out" "Results: 0 passed, 1 failed" "runner: distinguishes iden
 
 out=$("$runner" 2>&1)
 assert_eq 1 "$?" "runner: no arguments still runs both directories"
-assert_contains "$out" "Results: 1 passed, 1 failed" "runner: full suite combines results"
+assert_contains "$out" "Results: 1 passed, 1 failed, 1 skipped" "runner: full suite combines results"
 
 printf 'exit 17\n' >"$root/unit/test_example.bash"
 out=$("$runner" unit/test_example.bash 2>&1)
