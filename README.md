@@ -113,7 +113,13 @@ browser cookies for Grok Build, and JetBrains quota files.
 
 ## Testing
 
-Tests live in `tests/`. Run `./tests/run_tests` after every change.
+Run the full suite with `./tests/run_tests` after every change.
+While editing, you can run one file by passing its exact path relative to `tests/`.
+
+```bash
+./tests/run_tests unit/test_rendering.bash
+./tests/run_tests integration/test_providers.bash
+```
 
 - `tests/unit/` covers helpers and pure functions (calculations, rendering, formatting, caching, CLI args).
 - `tests/integration/` covers `fetch_*` provider functions.

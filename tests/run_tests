@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Run all aiusage tests and report results.
-# Usage: ./tests/run_tests
+# Run the full suite or one test file relative to tests/.
 set -euo pipefail
 
 dir="$(cd "$(dirname "$0")" && pwd)"
@@ -9,10 +8,22 @@ total_fail=0
 total_skip=0
 exit_code=0
 
-printf "Running aiusage test suite...\n\n"
+if (( $# > 1 )); then
+  printf 'Usage: %s [unit/test_name.bash | integration/test_name.bash]\n' "$0" >&2
+  exit 2
+fi
+
+matched=0
+if (( $# == 0 )); then
+  printf "Running aiusage test suite...\n\n"
+fi
 
 for f in "$dir"/unit/test_*.bash "$dir"/integration/test_*.bash; do
   [[ -f "$f" ]] || continue
+  if (( $# == 1 )) && [[ "$f" != "$dir/$1" ]]; then
+    continue
+  fi
+  matched=1
   name="$(basename "$f")"
   printf "── %s\n" "$name"
 
@@ -39,6 +50,11 @@ for f in "$dir"/unit/test_*.bash "$dir"/integration/test_*.bash; do
   total_skip=$((total_skip + skip))
   printf "\n"
 done
+
+if (( ! matched )); then
+  printf 'No matching test file. Use a path such as unit/test_rendering.bash.\n' >&2
+  exit 2
+fi
 
 printf "═══════════════════════════════════════════\n"
 printf "Results: %d passed, %d failed" "$total_pass" "$total_fail"
