@@ -56,6 +56,57 @@ assert_eq 1 "$?" "runner: fails when both providers crash"
 assert_contains "$out" "test_example.bash exited with status 19" "runner: identifies the first crash"
 assert_contains "$out" "test_later.bash exited with status 23" "runner: identifies the second crash"
 
+# Make each side wait for the other to start. The later file prints first.
+printf 'echo PASS alpha\n' >"$providers/test_alpha.bash"
+cat >"$providers/test_antigravity.bash" <<'PROVIDER'
+touch "$0.started"
+for i in {1..200}; do
+  if [[ -f "${0%/*}/second.started" ]]; then
+    echo PASS antigravity
+    exit 0
+  fi
+  sleep 0.01
+done
+exit 90
+PROVIDER
+cat >"$providers/test_example.bash" <<'PROVIDER'
+for i in {1..200}; do
+  if [[ -f "${0%/*}/test_antigravity.bash.started" ]]; then
+    echo PASS example
+    echo diagnostic >&2
+    touch "${0%/*}/second.started"
+    exit 0
+  fi
+  sleep 0.01
+done
+exit 91
+PROVIDER
+printf 'echo SKIP optional\n' >"$providers/test_later.bash"
+out=$("$runner" integration/test_providers.bash 2>&1)
+assert_eq 0 "$?" "runner: Antigravity and the other providers overlap"
+# Keep failure diagnostics on one line so the outer runner cannot count fixture output.
+assert_contains "${out//$'\n'/|}" 'PASS alpha|PASS antigravity|PASS example|diagnostic|SKIP optional' \
+  "runner: keeps provider output and diagnostics in file order"
+assert_contains "$out" "Results: 3 passed, 0 failed, 1 skipped" "runner: counts both sides exactly once"
+rm "$providers/test_alpha.bash"
+
+printf 'exit 19\n' >"$providers/test_antigravity.bash"
+printf 'echo PASS example\n' >"$providers/test_example.bash"
+out=$("$runner" integration/test_providers.bash 2>&1)
+assert_eq 1 "$?" "runner: parallel provider success cannot mask an Antigravity crash"
+assert_contains "$out" "test_antigravity.bash exited with status 19" "runner: reports the Antigravity crash"
+
+printf 'exit 23\n' >"$providers/test_example.bash"
+out=$(bash "$root/integration/test_providers.bash" 2>&1)
+assert_eq 23 "$?" "runner: keeps the last failing status in file order"
+assert_contains "$out" "test_example.bash exited with status 23" "runner: reports the other provider crash"
+assert_contains "$out" "SKIP optional" "runner: continues after concurrent failures"
+
+printf 'echo PASS antigravity\n' >"$providers/test_antigravity.bash"
+out=$("$runner" integration/test_providers.bash 2>&1)
+assert_eq 1 "$?" "runner: Antigravity success cannot mask another provider crash"
+assert_contains "$out" "Results: 1 passed, 1 failed, 1 skipped" "runner: counts a parallel crash once"
+
 printf 'exit 17\n' >"$root/unit/test_example.bash"
 out=$("$runner" unit/test_example.bash 2>&1)
 assert_eq 1 "$?" "runner: nonzero script status fails a single-file run"

@@ -110,6 +110,7 @@ browser cookies for Grok Build, and JetBrains quota files.
    Add its identifier to `AUTO_PROVIDERS` for automatic discovery.
 3. Add cases in `tests/integration/providers/test_<provider>.bash` and update the provider notes above.
    Use `tests/helpers/mock_setup.bash` for HTTP mocks.
+   Give each provider its own temporary files. The Antigravity timeout tests run alongside the other providers.
 
 ## Testing
 
