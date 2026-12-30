@@ -115,6 +115,7 @@ browser cookies for Grok Build, and JetBrains quota files.
 ## Testing
 
 Run the full suite with `./tests/run_tests` after every change.
+Unit and integration tests run concurrently. Keep their fixtures isolated. The runner prints unit results first.
 While editing, you can run one file by passing its exact path relative to `tests/`.
 
 ```bash

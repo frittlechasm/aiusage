@@ -3,10 +3,49 @@
 set -euo pipefail
 
 dir="$(cd "$(dirname "$0")" && pwd)"
-total_pass=0
-total_fail=0
-total_skip=0
-matched=0
+
+run_files() {
+  local f name output status
+  for f in "$@"; do
+    [[ -f "$f" ]] || continue
+    name="${f##*/}"
+    printf "── %s\n" "$name"
+    status=0
+    output=$(bash "$f" 2>&1) || status=$?
+    printf "%s\n" "$output"
+    if (( status != 0 )); then
+      printf "FAIL %s: test script exited with status %d\n" "$name" "$status"
+    fi
+    printf "\n"
+  done
+}
+
+summarize() {
+  # This is the runner's output, even though the suite has its own process group.
+  # With stty tostop, a terminal write would otherwise suspend the reporter.
+  trap '' TTOU
+  local line matched=0 total_pass=0 total_fail=0 total_skip=0
+  while IFS= read -r line; do
+    matched=1
+    printf '%s\n' "$line"
+    case "$line" in
+      PASS*) total_pass=$((total_pass + 1)) ;;
+      FAIL*) total_fail=$((total_fail + 1)) ;;
+      SKIP*) total_skip=$((total_skip + 1)) ;;
+    esac
+  done
+
+  if (( ! matched )); then
+    printf 'No matching test file. Use a path such as unit/test_rendering.bash.\n' >&2
+    return 2
+  fi
+
+  printf "═══════════════════════════════════════════\n"
+  printf "Results: %d passed, %d failed" "$total_pass" "$total_fail"
+  (( total_skip > 0 )) && printf ", %d skipped" "$total_skip"
+  printf "\n\n"
+  (( total_fail == 0 ))
+}
 
 if (( $# > 1 )); then
   printf 'Usage: %s [unit/test_name.bash | integration/test_name.bash | integration/providers/test_name.bash]\n' "$0" >&2
@@ -17,47 +56,50 @@ if (( $# == 0 )); then
   printf "Running aiusage test suite...\n\n"
 fi
 
-files=("$dir"/unit/test_*.bash "$dir"/integration/test_*.bash)
-# A full run already reaches these files through test_providers.bash.
-if (( $# == 1 )); then
-  files+=("$dir"/integration/providers/test_*.bash)
-fi
-for f in "${files[@]}"; do
-  [[ -f "$f" ]] || continue
-  if (( $# == 1 )) && [[ "$f" != "$dir/$1" ]]; then
-    continue
+worker=
+pending=
+cancel() {
+  pending=$1
+  # Defer cancellation if the signal arrived between fork and registration.
+  [[ -n "$worker" ]] || return 0
+  trap '' HUP INT TERM
+  kill -TERM -- "-$worker" 2>/dev/null || :
+  kill -CONT -- "-$worker" 2>/dev/null || :
+}
+
+trap 'cancel HUP' HUP
+trap 'cancel INT' INT
+trap 'cancel TERM' TERM
+
+# Give the whole suite one process group. Waiting here lets the runner forward
+# signals sent to its PID, including Ctrl-C from the foreground terminal.
+set -m
+(
+  set +m
+  if (( $# == 1 )); then
+    for f in "$dir"/unit/test_*.bash "$dir"/integration/test_*.bash "$dir"/integration/providers/test_*.bash; do
+      [[ "$f" == "$dir/$1" ]] || continue
+      run_files "$f"
+    done | summarize
+  else
+    # Drain integration output after unit tests so file order stays stable.
+    run_files "$dir"/integration/test_*.bash | (
+      run_files "$dir"/unit/test_*.bash </dev/null
+      cat
+    ) | summarize
   fi
-  matched=1
-  name="${f##*/}"
-  printf "── %s\n" "$name"
-
-  status=0
-  output=$(bash "$f" 2>&1) || status=$?
-  printf "%s\n" "$output"
-
-  while IFS= read -r line; do
-    case "$line" in
-      PASS*) total_pass=$((total_pass + 1)) ;;
-      FAIL*) total_fail=$((total_fail + 1)) ;;
-      SKIP*) total_skip=$((total_skip + 1)) ;;
-    esac
-  done <<< "$output"
-
-  if (( status != 0 )); then
-    printf "FAIL %s: test script exited with status %d\n" "$name" "$status"
-    total_fail=$((total_fail + 1))
-  fi
-  printf "\n"
-done
-
-if (( ! matched )); then
-  printf 'No matching test file. Use a path such as unit/test_rendering.bash.\n' >&2
-  exit 2
+) </dev/null &
+worker=$!
+set +m
+if [[ -n "$pending" ]]; then
+  cancel "$pending"
 fi
-
-printf "═══════════════════════════════════════════\n"
-printf "Results: %d passed, %d failed" "$total_pass" "$total_fail"
-(( total_skip > 0 )) && printf ", %d skipped" "$total_skip"
-printf "\n\n"
-
-(( total_fail == 0 ))
+status=0
+wait "$worker" || status=$?
+if [[ -n "$pending" ]]; then
+  # Propagate the signal itself so Ctrl-C also stops a calling shell loop.
+  wait "$worker" 2>/dev/null || :
+  trap - "$pending"
+  kill -s "$pending" "$$"
+fi
+exit "$status"
